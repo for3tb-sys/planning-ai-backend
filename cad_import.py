@@ -1,0 +1,66 @@
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from smart_plan import PlanRequest, analyze
+
+router = APIRouter(prefix="/smart-plan")
+
+def extract_dxf(path, layer, scale):
+    import ezdxf
+    doc = ezdxf.readfile(path)
+    features = []
+    skipped = 0
+    for entity in doc.modelspace().query("LWPOLYLINE"):
+        if entity.dxf.layer != layer:
+            continue
+        if not entity.closed or entity.has_arc or not entity.dxf.extrusion.isclose((0,0,1)):
+            skipped += 1
+            continue
+        ring = [[float(x)*scale,float(y)*scale] for x,y in entity.get_points("xy")]
+        if len(ring) < 3:
+            skipped += 1
+            continue
+        if ring[0] != ring[-1]:
+            ring.append(ring[0])
+        features.append({"type":"Feature","geometry":{"type":"Polygon","coordinates":[ring]}})
+    return features, skipped
+
+@router.post("/import-cad")
+async def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(...),
+                     meters_per_unit: float = Form(..., gt=0, le=1000),
+                     min_area_m2: float = Form(..., gt=0),
+                     rule_reference: str = Form(...)):
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in (".dwg",".dxf"):
+        raise HTTPException(415,"Only DWG and DXF supported")
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory)/("input"+suffix)
+        data = await file.read(25*1024*1024+1)
+        if len(data)>25*1024*1024:
+            raise HTTPException(413,"Maximum file size 25 MiB")
+        source.write_bytes(data)
+        target = source
+        if suffix == ".dwg":
+            converter = shutil.which("dwg2dxf")
+            if not converter:
+                raise HTTPException(503,"Local DWG converter is not installed")
+            target = Path(directory)/"output.dxf"
+            try:
+                subprocess.run([converter,"-o",str(target),str(source)],check=True,timeout=60,
+                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            except (subprocess.SubprocessError,OSError):
+                raise HTTPException(422,"DWG conversion failed")
+        try:
+            features, skipped = extract_dxf(target,parcel_layer,meters_per_unit)
+        except Exception:
+            raise HTTPException(422,"Unable to parse CAD file")
+        if not features:
+            raise HTTPException(422,"No supported closed straight polylines on selected layer")
+        result = analyze(PlanRequest(geojson={"type":"FeatureCollection","features":features},
+                         coordinate_unit="m",min_area_m2=min_area_m2,rule_reference=rule_reference))
+        return {"selected_layer":parcel_layer,"skipped_polylines":skipped,
+                "coverage":"Closed straight LWPOLYLINE entities only; user-confirmed units",
+                "analysis":result}
