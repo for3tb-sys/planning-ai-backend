@@ -176,3 +176,7 @@ def ask(request: AskRequest):
             status_code=500,
             detail=f"OpenAI Vector Store search failed: {str(e)}"
         )
+
+
+from smart_plan import router as smart_plan_router
+app.include_router(smart_plan_router)
