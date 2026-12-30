@@ -1,0 +1,17 @@
+name: Smart Plan CAD validation
+on:
+  push:
+    branches: [feature/smart-plan-mvp]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t masar-cad .
+      - run: docker run --rm masar-cad dwg2dxf --version
+      - run: docker run --rm masar-cad python -m unittest -v test_smart_plan test_cad_import
