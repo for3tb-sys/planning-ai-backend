@@ -6,8 +6,8 @@ from collections import Counter
 from pathlib import Path
 
 CATALOG = json.loads(Path(__file__).with_name("parcel_rules.json").read_text(encoding="utf-8"))
-DECLARED = {"units", "entrances", "collector_direct", "junction_direct", "partition", "subdivision"}
-FLAGS = DECLARED - {"units", "entrances"}
+DECLARED = {"rear_sides", "units", "entrances", "collector_direct", "junction_direct", "partition", "subdivision"}
+FLAGS = DECLARED - {"rear_sides", "units", "entrances"}
 STATES = ("pass", "fail", "missing", "verify", "incomplete", "excluded")
 
 
@@ -177,15 +177,75 @@ def summarize(rows):
             "coverage":round(100*decided/total,2) if total else None}
 
 
-def evaluate(analysis, review, doc, scale, roads_complete=False):
+EXTRA = {"rear_sides", "inner_many", "inner_triangle"}
+
+
+def inner_rectangles(doc, rings, scale):
+    """Only explicit straight closed outlines in the reserved DXF layer."""
+    layer = "MASAR_INNER"
+    if doc is None or layer not in doc.layers:
+        return {}
+    info = doc.layers.get(layer)
+    if info.is_off() or info.is_frozen():
+        return {}
+    from shapely import Polygon, STRtree
+    from shapely.errors import GEOSException
+    owners = [Polygon(r) if r else None for r in rings]
+    tree = STRtree(owners)
+    found = {}
+    def uncertain():
+        return dict.fromkeys(range(len(rings)), (None, None))
+    count = 0
+    for e in doc.modelspace():
+        if e.dxf.layer.upper() != layer or e.dxf.get("invisible",0):
+            continue
+        count += 1
+        if (count > 2000 or e.dxftype() != "LWPOLYLINE" or not e.closed
+                or not 3 <= len(e) <= 64 or not e.dxf.extrusion.isclose((0,0,1))
+                or e.has_arc or e.has_width or e.dxf.elevation != 0):
+            return uncertain()
+        pts = [(float(x)*scale,float(y)*scale) for x,y in e.get_points("xy")]
+        if not all(math.isfinite(v) for xy in pts for v in xy):
+            return uncertain()
+        try:
+            outline = Polygon(pts)
+            if not outline.is_valid or outline.area <= 0:
+                return uncertain()
+            hits = tree.query(outline, predicate="intersects")
+            covered = [int(i) for i in hits if owners[i].covers(outline)]
+            if len(covered) != 1:
+                for i in hits:
+                    if owners[i].intersection(outline).area > 0:
+                        found[int(i)] = (None, None)
+                continue
+            i = covered[0]
+            if i in found or owners[i].equals(outline):
+                found[i] = (None, None)
+                continue
+            ring = list(outline.exterior.coords)
+            if len(set(ring[:-1])) != len(ring)-1:
+                return uncertain()
+            shape = angles(ring)
+            handle = e.dxf.handle or ""
+            if shape["uncertain_turn"] or not re.fullmatch("[0-9A-Fa-f]{1,16}", handle):
+                found[i] = (None, None)
+            else:
+                found[i] = (shape["rectangle"], handle.upper())
+        except (ValueError, GEOSException, OverflowError):
+            return uncertain()
+    return found
+
+
+def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False):
     profile = review["rule"]["id"]
-    rules = {k:v for k,v in CATALOG.items() if v["profile"] in ("common",profile)}
+    rules = {k:v for k,v in CATALOG.items() if (expanded or v["key"] not in EXTRA) and v["profile"] in ("common",profile)}
     rings = review["rings"]
+    inner = inner_rectangles(doc, rings, scale) if expanded else {}
     declared, ambiguous, sources = labels(doc, rings, scale)
     rows = []
     context = review.get("context") or {}
     for i,parcel in enumerate(analysis["results"]):
-        evidence, hold = {}, {}
+        evidence, hold, exclude = {}, {}, {}
         ring = rings[i]
         block = None
         if not analysis["relationships"]["complete"]:
@@ -223,6 +283,23 @@ def evaluate(analysis, review, doc, scale, roads_complete=False):
                         hold["plot_width"]="irregular"
             elif context:
                 block = ("incomplete","reference")
+            if expanded:
+                sides = len(vertices(ring))
+                if evidence["uncertain_turn"]:
+                    hold.update(dict.fromkeys(EXTRA, "uncertain_turn"))
+                else:
+                    if evidence["rectangle"]:
+                        exclude["rear_sides"] = "regular"
+                    for k, applies in (("inner_many", sides>4), ("inner_triangle", sides==3)):
+                        if not applies:
+                            exclude[k] = "sides"
+                        elif i in inner:
+                            valid, handle = inner[i]
+                            if valid is None:
+                                hold[k] = "inner_conflict"
+                            else:
+                                evidence[k] = valid
+                                sources[i,k] = [handle]
             if evidence["uncertain_turn"]:
                 hold.update({k:"uncertain_turn" for k in
                              ("rectangle","angle_min","angle_max","road_edges","plot_width")})
@@ -234,6 +311,8 @@ def evaluate(analysis, review, doc, scale, roads_complete=False):
             if block:
                 state,reason=block
                 value=None
+            elif key in exclude:
+                state,reason,value="excluded",exclude[key],None
             elif key in hold:
                 state,reason="verify",hold[key]
             elif key=="rectangle" and not value:
@@ -248,9 +327,9 @@ def evaluate(analysis, review, doc, scale, roads_complete=False):
                 if state=="verify" and "CF-25" in rule["cases"]:
                     reason="CF-25"
             item = {"id":code,"state":state,"value":value,"reason":reason}
-            if not block and (i, key) in sources:
+            if not block and key not in exclude and (i, key) in sources:
                 item["handles"] = sources[i, key]
             row.append(item)
         rows.append(row)
-    return {"version":1,"profile":profile,"rules":rules,"rows":rows,
+    return {"version":2 if expanded else 1,"profile":profile,"rules":rules,"rows":rows,
             "summary":summarize(rows),"roads_complete":roads_complete}

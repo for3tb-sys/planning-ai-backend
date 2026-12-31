@@ -5,7 +5,7 @@ from parcel_engine import CATALOG, compare, angles, parse_label, summarize, eval
 
 class RuleTests(unittest.TestCase):
     def test_targets(self):
-        self.assertEqual(len(CATALOG),43)
+        self.assertEqual(len(CATALOG),46)
         for code,r in CATALOG.items():
             with self.subTest(code=code):
                 t=r["target"]
@@ -163,3 +163,51 @@ class EngineTests(unittest.TestCase):
     def test_edge_label_never_approves(self):
         a,_=self.report([((0,4),"units=3")])
         self.assertEqual(a["RYD-1012"]["state"],"verify")
+
+    def test_version_opt_in(self):
+        self.assertNotIn("RYD-0941",self.report()[0])
+        row=self.report(rule_matrix="2")[0]
+        for n in (941,942,943):
+            self.assertEqual(row[f"RYD-{n:04}"]["state"],"excluded")
+
+
+class InnerTests(unittest.TestCase):
+    triangle=[(0,0),(40,0),(0,40),(0,0)]
+    five=[(0,0),(20,0),(20,15),(15,20),(0,20),(0,0)]
+    box=[(2,2),(8,2),(8,6),(2,6)]
+
+    def check(self,ring,boxes=(),rear=None):
+        import ezdxf
+        doc=ezdxf.new()
+        doc.layers.new("MASAR_INNER")
+        for b in boxes:
+            doc.modelspace().add_lwpolyline(b,close=True,dxfattribs={"layer":"MASAR_INNER"})
+        if rear is not None:
+            doc.layers.new("MASAR_FACTS")
+            doc.modelspace().add_text("rear_sides="+str(rear),dxfattribs={"insert":(5,5),"layer":"MASAR_FACTS"})
+        v=dict(rings=[ring],rule={"id":"RYD-1010"},kind="parcel",unit_hint=1,parcel_confirmed=True)
+        m=evaluate(dict(relationships={"complete":True},results=[{}]),v,doc,1,expanded=True)
+        self.assertEqual(m["version"],2)
+        return {int(x["id"][4:]):x["state"] for x in m["rows"][0]}
+
+    def test_triangle_with_extra_vertex(self):
+        row=self.check([(0,0),(10,0),*self.triangle[1:]],[self.box],1)
+        self.assertEqual([row[i] for i in (941,942,943)],["pass","excluded","pass"])
+
+    def test_pentagon_and_rear_count(self):
+        row=self.check(self.five[::-1],[self.box],2)
+        self.assertEqual([row[i] for i in (941,942,943)],["fail","pass","excluded"])
+
+    def test_partial_or_multiple_shapes(self):
+        for boxes in ([self.box,self.box], [[(0,0),(21,0),(21,5),(0,5)]]):
+            self.assertEqual(self.check(self.five,boxes)[942],"verify")
+
+    def test_missing_inner_is_not_failure(self):
+        self.assertEqual(self.check(self.five)[942],"missing")
+
+    def test_wrong_shape(self):
+        self.assertEqual(self.check(self.triangle,[self.box[:3]])[943],"fail")
+
+    def test_uncertain_vertex(self):
+        row=self.check([(0,0),(10,0.001),(20,0),(20,20),(0,20),(0,0)],[self.box],1)
+        self.assertEqual([row[i] for i in (941,942,943)],["verify"]*3)

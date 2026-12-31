@@ -1,5 +1,8 @@
 {
   "RYD-0935": {"profile": "common", "key": "road_edges", "op": ">=", "target": 1, "unit": "عدد", "page": 86, "section": "3.2.7 ب", "source": "S086-01", "cases": []},
+  "RYD-0941": {"profile": "common", "key": "rear_sides", "op": "=", "target": 1, "unit": "عدد", "page": 86, "section": "3.2.7 ب", "source": "S086-05", "cases": []},
+  "RYD-0942": {"profile": "common", "key": "inner_many", "op": "REQUIRED", "target": true, "unit": null, "page": 86, "section": "3.2.7 ب", "source": "S086-06", "cases": []},
+  "RYD-0943": {"profile": "common", "key": "inner_triangle", "op": "REQUIRED", "target": true, "unit": null, "page": 86, "section": "3.2.7 ب", "source": "S086-07", "cases": []},
   "RYD-0948": {"profile": "common", "key": "rectangle", "op": "REQUIRED", "target": true, "unit": null, "page": 87, "section": "3.2.7 ب", "source": "S087-01", "cases": ["EX-18"]},
   "RYD-0949": {"profile": "common", "key": "angle_max", "op": "<=", "target": 120, "unit": "°", "page": 87, "section": "3.2.7 ب", "source": "S087-02", "cases": ["EX-18", "CF-25"]},
   "RYD-0950": {"profile": "common", "key": "angle_min", "op": ">=", "target": 60, "unit": "°", "page": 87, "section": "3.2.7 ب", "source": "S087-03", "cases": ["EX-18", "CF-25"]},

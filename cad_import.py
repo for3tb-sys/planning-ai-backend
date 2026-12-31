@@ -97,7 +97,7 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                      review_v2: bool = Form(False), profile: str = Form("",max_length=32),
                      scope_confirmed: bool = Form(False), parcel_confirmed: bool = Form(False),
                      site_layer: str = Form("",max_length=255), road_layer: str = Form("",max_length=255),
-                     roads_complete: bool = Form(False)):
+                     roads_complete: bool = Form(False), rule_matrix: str = Form("1",max_length=8)):
     rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference)
     review_v2=review_v2 or bool(rule)
     kind=layer_kind(parcel_layer)
@@ -108,7 +108,7 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
     suffix = Path(file.filename or "").suffix.lower()
     refs=(site_layer.strip(),road_layer.strip())
     fields=[s.casefold() for s in (parcel_layer.strip(),*refs) if s]
-    if any(refs) and (not review_v2 or suffix!=".dxf" or len(fields)!=len(set(fields))):
+    if (rule_matrix=="2" and "masar_inner" in fields) or any(refs) and (not review_v2 or suffix!=".dxf" or len(fields)!=len(set(fields))):
         raise HTTPException(422, {"code":"reference_layers"})
     if suffix not in (".dwg",".dxf"):
         raise HTTPException(415,"Only DWG and DXF supported")
@@ -181,7 +181,8 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                 # A missing road contact must not erase independent area evidence.
                 original={**result, "results":original_rows}
                 review_data["checks"]=evaluate(original,review_data,getattr(review,"doc",None),
-                                               meters_per_unit,bool(refs[1] and roads_complete))
+                                               meters_per_unit,bool(refs[1] and roads_complete),
+                                               rule_matrix=="2")
         return {**extra,"reader":reader,"geometry_review":diagnostics,"selected_layer":parcel_layer,"skipped_polylines":skipped,
                 "coverage":"Closed straight model-space polylines only; LINE diagnostics separate; user-confirmed units; no block expansion or arc approximation",
                 "analysis":result}
