@@ -19,4 +19,6 @@ class CadTests(unittest.TestCase):
             features, skipped = extract_dxf(p,"PARCEL",1)
             self.assertEqual(skipped,1)
             result = analyze(PlanRequest(geojson={"type":"FeatureCollection","features":features},coordinate_unit="m",min_area_m2=400,rule_reference="Synthetic"))
-            self.assertEqual(result["counts"],{"pass":1,"fail":1,"needs_review":0})
+            self.assertEqual(result["results"][0]["issues"],["contains"])
+            self.assertEqual(result["counts"],{"pass":0,"fail":0,"needs_review":2})
+

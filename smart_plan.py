@@ -1,5 +1,7 @@
 """Deterministic preliminary parcel area screening, independent of AI."""
 import math
+import linework
+from shapely.errors import GEOSException
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -9,8 +11,8 @@ router = APIRouter(prefix="/smart-plan", tags=["Smart Plan"])
 class PlanRequest(BaseModel):
     geojson: dict
     coordinate_unit: Literal["m"]
-    min_area_m2: float = Field(gt=0, le=1e9)
-    rule_reference: str = Field(min_length=1, max_length=500)
+    min_area_m2: float = Field(gt=0, le=1e9, strict=True)
+    rule_reference: str = Field(min_length=1, max_length=500, pattern=r"\S")
 
 @router.post("/analyze")
 def analyze(request: PlanRequest):
@@ -20,7 +22,7 @@ def analyze(request: PlanRequest):
     if data.get("type") != "FeatureCollection" or not isinstance(features, list) or not 1 <= len(features) <= 2000:
         raise HTTPException(422, "Expected 1–2000 features in a FeatureCollection")
     results = []
-    seen = {}
+    valid = {}
     for index, feature in enumerate(features):
         row = {"feature_index": index, "status": "needs_review", "area_m2": None}
         try:
@@ -50,22 +52,48 @@ def analyze(request: PlanRequest):
             polygon = Polygon(points)
             if not polygon.is_valid or polygon.area <= 0:
                 raise ValueError("Invalid polygon topology")
-            # Canonical order ignores ring direction and the first vertex.
-            key = tuple(polygon.normalize().exterior.coords)
-            if key in seen:
-                first = seen[key]
-                results[first] = {"feature_index": first, "status": "needs_review",
-                                  "area_m2": None, "reason": "Duplicate parcel boundary"}
-                raise ValueError("Duplicate parcel boundary")
-            seen[key] = index
+            valid[index] = points
             area = polygon.area
             row.update(area_m2=area, status="pass" if area >= request.min_area_m2 else "fail",
                        deficit_m2=max(0, request.min_area_m2-area))
         except (ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
             row["reason"] = str(exc)
         results.append(row)
-    return {"scope": "area screening only; user-supplied rule and metric coordinates",
+    relationships = apply_spatial_review(results, valid)
+    return {"scope": "preliminary area and boundary screening; user-supplied rule and metric coordinates",
+            "relationships": relationships,
             "rule_reference": request.rule_reference, "min_area_m2": request.min_area_m2,
             "counts": {s: sum(r["status"] == s for r in results) for s in ("pass","fail","needs_review")},
             "results": results}
 
+
+
+def apply_spatial_review(results, valid):
+    # Preserve input indexes even when earlier features could not be evaluated.
+    indexes = list(valid)
+    summary = {"complete":True, "shared_edges":[], "point_contacts":[],
+               "evaluated_features":indexes}
+    if len(indexes)<2:
+        return summary
+    try:
+        report = linework.review_relationships(list(valid.values()))
+    except (ValueError, GEOSException, OverflowError):
+        for i in indexes:
+            results[i] = {"feature_index":i, "status":"needs_review", "area_m2":None,
+                          "reason":"Spatial check incomplete"}
+        summary["complete"]=False
+        return summary
+    summary["shared_edges"] = [[indexes[i],indexes[j],length] for i,j,length in report["shared_edges"]]
+    summary["point_contacts"] = [[indexes[i],indexes[j]] for i,j in report["point_contacts"]]
+    peers = [[] for _ in indexes]
+    for i,j,left,right in report["conflicts"]:
+        peers[i].append({"feature_index":indexes[j],"kind":left})
+        peers[j].append({"feature_index":indexes[i],"kind":right})
+    for pos,kinds in enumerate(report["issues"]):
+        if not kinds:
+            continue
+        i=indexes[pos]
+        reason = "Duplicate parcel boundary" if "duplicate" in kinds else "Parcel boundary conflict"
+        results[i] = {"feature_index":i, "status":"needs_review", "area_m2":None,
+                      "reason":reason,"issues":kinds,"conflicts":peers[pos]}
+    return summary

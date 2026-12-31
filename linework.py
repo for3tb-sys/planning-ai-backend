@@ -93,7 +93,7 @@ def review_relationships(rings):
         polygons.append(poly)
     index=STRtree(polygons)
     issues=[set() for _ in polygons]
-    edges,points=[],[]
+    edges,points,conflicts=[],[],[]
     pairs=0
     for i,a in enumerate(polygons):
         for j in sorted(int(k) for k in index.query(a) if k>i):
@@ -118,6 +118,7 @@ def review_relationships(rings):
                 continue
             else:
                 left=right="overlap"
+            conflicts.append((i,j,left,right))
             issues[i].add(left)
             issues[j].add(right)
-    return dict(issues=[sorted(group) for group in issues],shared_edges=edges,point_contacts=points)
+    return dict(conflicts=conflicts,issues=[sorted(group) for group in issues],shared_edges=edges,point_contacts=points)
