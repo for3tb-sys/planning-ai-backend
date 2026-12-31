@@ -38,6 +38,15 @@ class RuleTests(unittest.TestCase):
         for points in (shape,shape[::-1]):
             self.assertEqual(angles(points)["angle_max"],270)
 
+    def test_near_straight_segment_requires_review(self):
+        ring=[[0,0],[10,0.001],[20,0],[20,20],[0,20],[0,0]]
+        review={"rings":[ring],"rule":{"id":"RYD-1010"},"kind":"parcel","unit_hint":1,"parcel_confirmed":True}
+        result=evaluate({"relationships":{"complete":True},"results":[{"area_m2":399.99}]},review,None,1)
+        states={x["id"]:x["state"] for x in result["rows"][0]}
+        self.assertEqual(states["RYD-0949"],"verify")
+        self.assertEqual(states["RYD-0948"],"verify")
+        self.assertEqual(states["RYD-1010"],"fail")
+
     def test_coverage(self):
         self.assertIsNone(summarize([[dict(state="missing")]])["compliance"])
         self.assertIsNone(summarize([[dict(state="excluded")]])["coverage"])

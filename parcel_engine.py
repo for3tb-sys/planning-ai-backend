@@ -29,13 +29,13 @@ def parse_label(text):
 
 
 def labels(doc, rings, scale):
-    from shapely import STRtree, Polygon, Point
     values, ambiguous = {}, set()
     if doc is None or "MASAR_FACTS" not in doc.layers:
         return values, ambiguous
     layer = doc.layers.get("MASAR_FACTS")
     if layer.is_off() or layer.is_frozen():
         return values, ambiguous
+    from shapely import STRtree, Polygon, Point
     polygons = [Polygon(r) if r else None for r in rings]
     tree = STRtree(polygons)
     count = 0
@@ -86,7 +86,11 @@ def angles(ring):
     sign = 1 if sum(c[2] for c in corners)>0 else -1
     values = [180-sign*c[2] for c in corners]
     rectangle = len(values)==4 and all(abs(a-90)<1e-8 for a in values)
-    return {"rectangle":rectangle, "angle_min":min(values), "angle_max":max(values)}
+    # A tiny turn can be CAD segmentation noise; do not silently remove it
+    # or turn it into an automatic violation. This is not a legal tolerance.
+    near_straight = any(abs(a-180)<=0.05 for a in values)
+    return {"rectangle":rectangle, "angle_min":min(values), "angle_max":max(values),
+            "uncertain_turn":near_straight}
 
 
 def street_edges(ring, boundary):
@@ -186,6 +190,9 @@ def evaluate(analysis, review, doc, scale, roads_complete=False):
                         hold["plot_width"]="irregular"
             elif context:
                 block = ("incomplete","reference")
+            if evidence["uncertain_turn"]:
+                hold.update({k:"uncertain_turn" for k in
+                             ("rectangle","angle_min","angle_max","road_edges","plot_width")})
         row=[]
         for code,rule in rules.items():
             key = rule["key"]
