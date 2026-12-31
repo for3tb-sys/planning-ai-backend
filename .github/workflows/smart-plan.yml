@@ -1,7 +1,7 @@
 name: Smart Plan CAD validation
 on:
   push:
-    branches: [feature/smart-plan-mvp]
+    branches: [feature/smart-plan-mvp, feature/smart-plan-mvp-render-staging]
   pull_request:
     branches: [main]
 permissions:
@@ -14,4 +14,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker build -t masar-cad .
       - run: docker run --rm masar-cad dwg2dxf --version
-      - run: docker run --rm masar-cad python -m unittest -v test_smart_plan test_cad_import
+      - run: docker run --rm -e REQUIRE_LIBREDWG=1 masar-cad python -m unittest -v test_smart_plan test_cad_import test_api

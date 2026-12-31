@@ -29,10 +29,10 @@ def extract_dxf(path, layer, scale):
     return features, skipped
 
 @router.post("/import-cad")
-async def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(...),
+async def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_length=1, max_length=255),
                      meters_per_unit: float = Form(..., gt=0, le=1000),
-                     min_area_m2: float = Form(..., gt=0),
-                     rule_reference: str = Form(...)):
+                     min_area_m2: float = Form(..., gt=0, le=1e9),
+                     rule_reference: str = Form(..., min_length=1, max_length=500)):
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in (".dwg",".dxf"):
         raise HTTPException(415,"Only DWG and DXF supported")

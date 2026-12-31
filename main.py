@@ -1,4 +1,6 @@
 import os
+import shutil
+from masar_security import allowed_origins, protect_api
 from typing import Any, Dict, List
 
 from fastapi import FastAPI, HTTPException
@@ -19,10 +21,12 @@ app = FastAPI(
     version="2.0.0",
 )
 
+app.middleware("http")(protect_api)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # لاحقًا يمكنك استبدالها برابط Netlify فقط
-    allow_credentials=True,
+    allow_origins=allowed_origins(),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -36,6 +40,8 @@ class AskRequest(BaseModel):
 def home():
     return {
         "status": "ok",
+        "cad_converter_available": bool(shutil.which("dwg2dxf")),
+        "release": os.getenv("RENDER_GIT_COMMIT", "local"),
         "message": "Planning AI Search API is running with OpenAI Vector Store support",
         "vector_store_configured": bool(OPENAI_VECTOR_STORE_ID),
         "model": OPENAI_MODEL,
@@ -174,7 +180,7 @@ def ask(request: AskRequest):
     except Exception as e:
         raise HTTPException(
             status_code=500,
-            detail=f"OpenAI Vector Store search failed: {str(e)}"
+            detail="Knowledge search failed"
         )
 
 
