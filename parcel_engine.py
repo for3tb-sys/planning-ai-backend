@@ -12,7 +12,7 @@ STATES = ("pass", "fail", "missing", "verify", "incomplete", "excluded")
 
 
 def parse_label(text):
-    """Only structured TEXT on MASAR_FACTS. No inference from absence of a label."""
+    """Only structured fields on MASAR_FACTS. No inference from absence of a label."""
     facts = {}
     if len(text) > 200:
         raise ValueError("label limit")
@@ -28,39 +28,64 @@ def parse_label(text):
     return facts
 
 
+def read_fields(entity):
+    if entity.dxftype() == "TEXT":
+        return parse_label(entity.dxf.text)
+    # Only plain paragraphs. Do not strip formatting or evaluate CAD fields.
+    raw = entity.text
+    if len(raw) > 200:
+        raise ValueError("label limit")
+    return parse_label(raw.replace(r"\P", ";").replace("\n", ";"))
+
+
 def labels(doc, rings, scale):
-    values, ambiguous = {}, set()
+    values, ambiguous, sources = {}, {}, {}
+
+    def reject(owner, keys):
+        ambiguous.setdefault(owner, set()).update(keys)
+
     if doc is None or "MASAR_FACTS" not in doc.layers:
-        return values, ambiguous
+        return values, ambiguous, sources
     layer = doc.layers.get("MASAR_FACTS")
     if layer.is_off() or layer.is_frozen():
-        return values, ambiguous
+        return values, ambiguous, sources
     from shapely import STRtree, Polygon, Point
     polygons = [Polygon(r) if r else None for r in rings]
     tree = STRtree(polygons)
     count = 0
     for entity in doc.modelspace():
-        if entity.dxf.layer.casefold() != "masar_facts" or entity.dxftype()!="TEXT" or entity.dxf.get("invisible",0):
+        if entity.dxf.layer.casefold() != "masar_facts" or entity.dxftype() not in ("TEXT", "MTEXT") or entity.dxf.get("invisible",0):
             continue
         count += 1
         if count > 4000:
-            return {}, set(range(len(rings)))
-        if not entity.dxf.extrusion.isclose((0,0,1)):
-            continue
-        pos = entity.get_placement()[1]
+            return {}, dict.fromkeys(range(len(rings)), DECLARED), {}
+        pos = entity.dxf.insert if entity.dxftype() == "MTEXT" else entity.get_placement()[1]
+        if not entity.dxf.extrusion.isclose((0,0,1)) or not all(math.isfinite(v) for v in pos):
+            # Cannot safely associate this declaration with a parcel.
+            return {}, dict.fromkeys(range(len(rings)), DECLARED), {}
         point = Point(pos.x*scale, pos.y*scale)
         owners = [int(i) for i in tree.query(point, predicate="intersects")]
         if len(owners)!=1 or not point.within(polygons[owners[0]]):
-            ambiguous.update(owners)
+            for owner in owners:
+                reject(owner, DECLARED)
             continue
         i = owners[0]
         try:
-            if i in values:
-                raise ValueError("multiple labels")
-            values[i] = parse_label(entity.dxf.text)
+            fields = read_fields(entity)
         except ValueError:
-            ambiguous.add(i)
-    return values, ambiguous
+            reject(i, DECLARED)
+            continue
+        known = values.setdefault(i, {})
+        for key, value in fields.items():
+            if key in known and known[key] != value:
+                reject(i, [key])
+            known[key] = value
+            handle = entity.dxf.handle or ""
+            if re.fullmatch("[0-9A-Fa-f]{1,16}", handle):
+                refs = sources.setdefault((i, key), [])
+                if len(refs) < 4:
+                    refs.append(handle.upper())
+    return values, ambiguous, sources
 
 
 def vertices(ring):
@@ -152,7 +177,7 @@ def evaluate(analysis, review, doc, scale, roads_complete=False):
     profile = review["rule"]["id"]
     rules = {k:v for k,v in CATALOG.items() if v["profile"] in ("common",profile)}
     rings = review["rings"]
-    declared, ambiguous = labels(doc, rings, scale)
+    declared, ambiguous, sources = labels(doc, rings, scale)
     rows = []
     context = review.get("context") or {}
     for i,parcel in enumerate(analysis["results"]):
@@ -172,7 +197,11 @@ def evaluate(analysis, review, doc, scale, roads_complete=False):
             evidence.update(declared.get(i,{}))
             evidence["plot_area"] = parcel.get("area_m2")
             if i in ambiguous:
-                hold.update({key:"ambiguous" for key in DECLARED})
+                for key in ambiguous[i]:
+                    evidence.pop(key, None)
+                    hold[key] = "ambiguous"
+                if "entrances" in ambiguous[i]:
+                    hold.update(collector_direct="ambiguous", junction_direct="ambiguous")
             if evidence.get("entrances")==0 and (evidence.get("collector_direct") or evidence.get("junction_direct")):
                 hold.update({key:"ambiguous" for key in ("entrances","collector_direct","junction_direct")})
             if context.get("status")=="checked":
@@ -214,7 +243,10 @@ def evaluate(analysis, review, doc, scale, roads_complete=False):
                 state=compare(rule,value)
                 if state=="verify" and "CF-25" in rule["cases"]:
                     reason="CF-25"
-            row.append({"id":code,"state":state,"value":value,"reason":reason})
+            item = {"id":code,"state":state,"value":value,"reason":reason}
+            if not block and (i, key) in sources:
+                item["handles"] = sources[i, key]
+            row.append(item)
         rows.append(row)
     return {"version":1,"profile":profile,"rules":rules,"rows":rows,
             "summary":summarize(rows),"roads_complete":roads_complete}

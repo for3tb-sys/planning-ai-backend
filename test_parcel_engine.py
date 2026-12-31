@@ -71,6 +71,9 @@ class EngineTests(unittest.TestCase):
             doc=ezdxf.readfile(path)
             doc.layers.new("MASAR_FACTS")
             for xy,label in texts:
+                if isinstance(label, tuple):
+                    doc.modelspace().add_mtext(label[0],dxfattribs={"layer":"MASAR_FACTS","insert":xy})
+                    continue
                 doc.modelspace().add_text(label,dxfattribs={"layer":"MASAR_FACTS","insert":xy})
             if roads:
                 doc.layers.new("STREETS")
@@ -123,3 +126,40 @@ class EngineTests(unittest.TestCase):
         states={item["id"]:item["state"] for item in record["rows"][0]}
         self.assertEqual(states["RYD-0948"],"excluded")
         self.assertEqual(states["RYD-0950"],"verify")
+
+    def test_multiline_and_split_evidence(self):
+        a,b=self.report([((4,4),(r"units=٣\Pentrances=1",)),((8,8),"partition=0")])
+        for code in ("RYD-1012","RYD-0951","RYD-1014"):
+            self.assertEqual(a[code]["state"],"pass")
+            self.assertEqual(len(a[code]["handles"]),1)
+            self.assertEqual(b[code]["state"],"missing")
+
+    def test_conflicts_are_local_and_sticky(self):
+        labels=[((6,6),"units=3;entrances=1"),((7,7),"units=1"),((8,8),"units=3")]
+        for order in (labels,labels[::-1]):
+            a,_=self.report(order)
+            self.assertEqual(a["RYD-1012"]["state"],"verify")
+            self.assertIsNone(a["RYD-1012"]["value"])
+            self.assertEqual(a["RYD-0951"]["state"],"pass")
+            self.assertEqual(a["RYD-1014"]["state"],"missing")
+
+    def test_duplicate_agreement_does_not_add_units(self):
+        a,_=self.report([((4,4),"units=2"),((6,6),("units=2",))])
+        self.assertEqual(a["RYD-1012"]["value"],2)
+        self.assertEqual(a["RYD-1012"]["state"],"fail")
+        self.assertEqual(len(a["RYD-1012"]["handles"]),2)
+
+    def test_entrance_conflict_holds_direct_access(self):
+        a,_=self.report([((4,4),"entrances=0"),((6,6),"entrances=1;collector_direct=0;units=3")])
+        for code in ("RYD-0951","RYD-0952","RYD-0953"):
+            self.assertEqual(a[code]["state"],"verify")
+        self.assertEqual(a["RYD-1012"]["state"],"pass")
+
+    def test_malformed_multiline_cannot_mask_conflict(self):
+        a,_=self.report([((4,4),"units=3"),((6,6),(r"units=1\Pbad",))])
+        self.assertEqual(a["RYD-1012"]["state"],"verify")
+        self.assertEqual(a["RYD-1010"]["state"],"pass")
+
+    def test_edge_label_never_approves(self):
+        a,_=self.report([((0,4),"units=3")])
+        self.assertEqual(a["RYD-1012"]["state"],"verify")
