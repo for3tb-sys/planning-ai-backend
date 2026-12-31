@@ -1,3 +1,5 @@
+from plan_review import layer_kind, resolve_rule, finish_review
+from dwg_objects import METERS, read_original_units
 from site_review import apply_site_review
 from dwg_objects import NON_PLAN, check_scale, recover
 import shutil
@@ -14,7 +16,10 @@ def extract_dxf(path, layer, scale, names=None, verify_units=True, review=None):
     import ezdxf
     doc = ezdxf.readfile(path)
     if verify_units:
-        check_scale(doc.header.get('$INSUNITS',0), scale)
+        unit_code=doc.header.get('$INSUNITS',0)
+        check_scale(unit_code,scale)
+        if review is not None:
+            review.unit=METERS.get(unit_code)
     features = []
     skipped = 0
     review = review or GeometryReview()
@@ -58,6 +63,12 @@ def extract_dxf(path, layer, scale, names=None, verify_units=True, review=None):
             reason="oversized"
         if reason:
             if current==layer:
+                if (reason=="open" and getattr(review,"extended",False) and not entity.has_arc
+                        and not (legacy and entity.dxf.flags & 6) and 2<=len(entity)<=500
+                        and (not entity.dxf.elevation if not legacy else tuple(entity.dxf.elevation)==(0,0,0))):
+                    vertices=list(entity.points() if legacy else entity.get_points("xy"))
+                    for a,b in zip(vertices,vertices[1:]):
+                        review.line(tuple(a),tuple(b))
                 skipped+=1
                 review.excluded[reason]+=1
             continue
@@ -79,7 +90,12 @@ def extract_dxf(path, layer, scale, names=None, verify_units=True, review=None):
 def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_length=1, max_length=255),
                      meters_per_unit: float = Form(..., gt=0, le=1000),
                      min_area_m2: float = Form(..., gt=0, le=1e9),
-                     rule_reference: str = Form(..., min_length=1, max_length=500)):
+                     rule_reference: str = Form(..., min_length=1, max_length=500),
+                     review_v2: bool = Form(False), profile: str = Form("",max_length=32),
+                     scope_confirmed: bool = Form(False), parcel_confirmed: bool = Form(False)):
+    rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference)
+    review_v2=review_v2 or bool(rule)
+    kind=layer_kind(parcel_layer)
     if not parcel_layer.strip() or not rule_reference.strip():
         raise HTTPException(422,"Layer and rule reference cannot be blank")
     if parcel_layer.strip().casefold() in NON_PLAN:
@@ -117,11 +133,14 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                 raise HTTPException(422,"DWG conversion failed")
         try:
             review=GeometryReview()
+            review.extended=review_v2
             features, skipped = extract_dxf(target,parcel_layer,meters_per_unit,names,suffix==".dxf",review)
             if suffix==".dwg" and not features:
                 review=GeometryReview()
                 features, skipped = recover(source,parcel_layer,meters_per_unit,names,review)
                 reader = "dwgread"
+            elif review_v2 and suffix==".dwg":
+                review.unit=read_original_units(source,meters_per_unit)
         except subprocess.TimeoutExpired:
             raise HTTPException(504,"DWG recovery timed out")
         except HTTPException:
@@ -129,12 +148,17 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
         except Exception:
             raise HTTPException(422,"Unable to parse CAD file")
         diagnostics=review.summary(meters_per_unit)
+        if review_v2 and not getattr(review,"unit",None) and diagnostics.get("lines"):
+            diagnostics["lines"]["areas_m2"]=[]
         if not features:
             raise HTTPException(422,{"code":"no_supported_boundaries","geometry_review":diagnostics,"layers":sorted(
                 n for n in names if n.strip().casefold() not in NON_PLAN and len(n)<=255)[:30]})
         result = analyze(PlanRequest(geojson={"type":"FeatureCollection","features":features},
                          coordinate_unit="m",min_area_m2=min_area_m2,rule_reference=rule_reference))
         apply_site_review(parcel_layer, result)
-        return {"reader":reader,"geometry_review":diagnostics,"selected_layer":parcel_layer,"skipped_polylines":skipped,
+        extra={}
+        if review_v2:
+            extra["review"]=finish_review(features,result,kind,getattr(review,"unit",None),rule,parcel_confirmed)
+        return {**extra,"reader":reader,"geometry_review":diagnostics,"selected_layer":parcel_layer,"skipped_polylines":skipped,
                 "coverage":"Closed straight model-space polylines only; LINE diagnostics separate; user-confirmed units; no block expansion or arc approximation",
                 "analysis":result}

@@ -5,7 +5,8 @@ import re
 def apply_site_review(layer: str, result: dict) -> None:
     """Restrict possible site layers to measurements, preserving geometry issues."""
     compact = re.sub(r"[\s_-]+", "", layer.casefold())
-    if not any(marker in compact for marker in ("siteboundary", "sitepoundary", "sitebndy", "حدودالموقع")):
+    from plan_review import layer_kind
+    if layer_kind(layer)!="site" and not any(marker in compact for marker in ("siteboundary", "sitepoundary", "sitebndy", "حدودالموقع")):
         return
     for row in result["results"]:
         if row["area_m2"] is not None:

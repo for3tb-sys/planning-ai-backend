@@ -16,7 +16,7 @@ def check_scale(code, scale):
     if expected is not None and not math.isclose(expected, scale, rel_tol=1e-9):
         raise HTTPException(422, {"code":"unit_conflict","meters_per_unit":expected})
 
-def recover(source, layer, scale, names, review):
+def read_objects(source):
     reader = shutil.which("dwgread")
     if not reader:
         raise HTTPException(503, "DWG object reader unavailable")
@@ -25,11 +25,25 @@ def recover(source, layer, scale, names, review):
                    check=True,timeout=55,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if output.stat().st_size > 128*1024*1024:
         raise HTTPException(413, "DWG object data exceeds processing limit")
+    return output
+
+
+def read_original_units(source,scale):
+    with read_objects(source).open("rb") as stream:
+        code=next(ijson.items(stream,"HEADER.INSUNITS"),0)
+        check_scale(code,scale)
+        return METERS.get(code)
+
+
+def recover(source, layer, scale, names, review):
+    output=read_objects(source)
     # Separate passes allow layer records to appear after entities. Stream rather
     # than materializing the entire drawing, including unrelated block geometry.
     layers = {}
     with output.open("rb") as stream:
-        check_scale(next(ijson.items(stream,"HEADER.INSUNITS"),0),scale)
+        code=next(ijson.items(stream,"HEADER.INSUNITS"),0)
+        check_scale(code,scale)
+        review.unit=METERS.get(code)
         stream.seek(0)
         for item in ijson.items(stream,"OBJECTS.item"):
             if item.get("object") == "LAYER":

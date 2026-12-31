@@ -10,3 +10,5 @@
 !geometry_review.py
 !linework.py
 !test_*.py
+!plan_review.py
+!area_rules.json

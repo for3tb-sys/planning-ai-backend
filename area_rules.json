@@ -1,0 +1,98 @@
+{
+  "RYD-0975": {
+    "label": "T3.1 سكني (فيلا كبيرة)",
+    "minimum": 1000,
+    "maximum": null,
+    "page": 92,
+    "source": "S092-07",
+    "review": false
+  },
+  "RYD-0980": {
+    "label": "T3.2 سكني (فيلا صغيرة)",
+    "minimum": 300,
+    "maximum": 999,
+    "page": 92,
+    "source": "S092-11",
+    "review": true
+  },
+  "RYD-0985": {
+    "label": "T3.2 الفلل المتلاصقة (دوبلكس)",
+    "minimum": 400,
+    "maximum": 999,
+    "page": 92,
+    "source": "S092-14",
+    "review": true
+  },
+  "RYD-0990": {
+    "label": "T3.3 نموذج A سكني (فيلا)",
+    "minimum": 300,
+    "maximum": null,
+    "page": 92,
+    "source": "S092-17",
+    "review": false
+  },
+  "RYD-0995": {
+    "label": "T3.3 نموذج B سكني (فيلا)",
+    "minimum": 300,
+    "maximum": null,
+    "page": 92,
+    "source": "S092-20",
+    "review": false
+  },
+  "RYD-1000": {
+    "label": "T3.3 نموذج C سكني (فيلا)",
+    "minimum": 300,
+    "maximum": null,
+    "page": 92,
+    "source": "S092-23",
+    "review": false
+  },
+  "RYD-1005": {
+    "label": "T3.3 نموذج D سكني (فيلا)",
+    "minimum": 300,
+    "maximum": null,
+    "page": 92,
+    "source": "S092-26",
+    "review": false
+  },
+  "RYD-1010": {
+    "label": "T4 العمائر (سكني ومختلط)",
+    "minimum": 400,
+    "maximum": null,
+    "page": 93,
+    "source": "S093-02",
+    "review": false
+  },
+  "RYD-1028": {
+    "label": "T4 الفلل المنفصلة",
+    "minimum": 400,
+    "maximum": null,
+    "page": 93,
+    "source": "S093-15",
+    "review": false
+  },
+  "RYD-1034": {
+    "label": "T5.1 سكني / تجاري / ترفيهي / مكتبي",
+    "minimum": 400,
+    "maximum": null,
+    "page": 93,
+    "source": "S093-19",
+    "review": false
+  },
+  "RYD-1037": {
+    "label": "T5.2 سكني / مكتبي / تجاري",
+    "minimum": 600,
+    "maximum": null,
+    "page": 93,
+    "source": "S093-22",
+    "review": false
+  },
+  "RYD-1040": {
+    "label": "T6.1 سكني / تجاري / ترفيهي / مكتبي",
+    "minimum": 1600,
+    "maximum": null,
+    "page": 93,
+    "source": "S093-25",
+    "review": false
+  }
+}
