@@ -107,3 +107,59 @@ class ApiTests(unittest.TestCase):
                 response=self.post()
             self.assertEqual(response.status_code,422)
             screen.assert_not_called()
+
+    def fallback(self, **changes):
+        import json
+        line = dict(entity="LWPOLYLINE",entmode=2,layer=[5,1,7,7],flag=512,
+                    points=[[0,0],[20,0],[20,20],[0,20]])
+        doc = {"HEADER":{"INSUNITS":6},"OBJECTS":[
+            dict(object="LAYER",name="PARCEL",handle=[0,1,7]),
+            dict(line,entmode=0),dict(line,entmode=1),dict(line,bulges=[1]),
+            dict(line,flag=0),dict(line,**changes)]}
+        def convert(args, **kw):
+            dest=Path(args[args.index("-o")+1])
+            if args[0].endswith("dwgread"):
+                dest.write_text(json.dumps(doc))
+            else:
+                ezdxf.new().saveas(dest)
+        with patch("cad_import.shutil.which",side_effect=lambda name:name), patch("cad_import.subprocess.run",side_effect=convert):
+            return self.post("case.dwg",b"synthetic")
+
+    def test_empty_conversion_recovery(self):
+        r=self.fallback()
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(r.json()["analysis"]["counts"],{"pass":1,"fail":0,"needs_review":0})
+        self.assertEqual(r.json()["skipped_polylines"],2)
+        self.assertEqual(r.json()["reader"],"dwgread")
+
+    def test_no_chord_substitution(self):
+        r=self.fallback(bulges=[0,1])
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.json()["detail"]["code"],"no_supported_boundaries")
+
+    def test_wrong_layer_hints(self):
+        r=self.post(data={**self.data,"parcel_layer":"WRONG"})
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.json()["detail"]["layers"],["PARCEL"])
+
+    def test_unit_conflict(self):
+        self.data["meters_per_unit"]="0.001"
+        r=self.fallback()
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.json()["detail"]["code"],"unit_conflict")
+
+    def test_non_plan_layer_requires_review(self):
+        r=self.post(data={**self.data,"parcel_layer":"table"})
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.json()["detail"]["code"],"non_plan_layer")
+
+    def test_site_boundary_is_measurement_only(self):
+        self.data["parcel_layer"]="Site Poundary Modified"
+        features=[{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[20,0],[20,20],[0,20],[0,0]]]}}]
+        with patch("cad_import.extract_dxf",return_value=(features,0)):
+            result=self.post().json()["analysis"]
+        self.assertEqual(result["counts"],{"pass":0,"fail":0,"needs_review":1})
+        row=result["results"][0]
+        self.assertEqual(row["measured_area_m2"],400)
+        self.assertIsNone(row["area_m2"])
+        self.assertNotIn("deficit_m2",row)
