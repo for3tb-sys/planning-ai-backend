@@ -16,6 +16,10 @@ def parse_label(text):
     facts = {}
     if len(text) > 200:
         raise ValueError("label limit")
+    # R2000 stores Arabic digits as DXF Unicode escapes. Decode digits
+    # only, never escaped delimiters, markup or arbitrary field names.
+    text = re.sub(r"\\U\+(066[0-9]|06[Ff][0-9]|003[0-9])",
+                  lambda m: chr(int(m[1], 16)), text)
     for field in text.split(";"):
         key, sep, value = field.partition("=")
         key, value = key.strip().lower(), value.strip()
