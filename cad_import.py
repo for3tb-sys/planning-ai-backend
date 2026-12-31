@@ -48,8 +48,10 @@ async def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(...,
             if not converter:
                 raise HTTPException(503,"Local DWG converter is not installed")
             target = Path(directory)/"output.dxf"
+            # Entity-only DXF avoids invalid non-geometric DWG tables/objects.
+            # Units and layer are confirmed by the user; blocks are not expanded.
             try:
-                subprocess.run([converter,"-o",str(target),str(source)],check=True,timeout=60,
+                subprocess.run([converter,"-m","-o",str(target),str(source)],check=True,timeout=60,
                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             except (subprocess.SubprocessError,OSError):
                 raise HTTPException(422,"DWG conversion failed")
@@ -62,5 +64,5 @@ async def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(...,
         result = analyze(PlanRequest(geojson={"type":"FeatureCollection","features":features},
                          coordinate_unit="m",min_area_m2=min_area_m2,rule_reference=rule_reference))
         return {"selected_layer":parcel_layer,"skipped_polylines":skipped,
-                "coverage":"Closed straight LWPOLYLINE entities only; user-confirmed units",
+                "coverage":"Closed straight model-space LWPOLYLINE entities only; user-confirmed units; DWG entity-only conversion (no block expansion or metadata extraction)",
                 "analysis":result}
