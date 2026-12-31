@@ -75,3 +75,49 @@ def review_dwg_json(path, layer, meters_per_unit):
         result=review_lines(lines(),meters_per_unit)
         result["excluded_other_entities"]=excluded
         return result
+
+def review_relationships(rings):
+    """Compare closed projected XY rings in meters. Never infer road frontage."""
+    from shapely import Polygon
+    if not 1<=len(rings)<=2000:
+        raise ValueError("Expected 1 to 2000 rings")
+    polygons=[]
+    for ring in rings:
+        if not 4<=len(ring)<=500 or ring[0]!=ring[-1] or not all(
+            len(p)==2 and all(type(v) in (int,float) and abs(v)<=1e8 for v in p) for p in ring
+        ):
+            raise ValueError("Invalid metric ring")
+        poly=Polygon(ring)
+        if not poly.is_valid or poly.area<=0 or len(set(map(tuple,ring[:-1])))!=len(ring)-1:
+            raise ValueError("Repair invalid parcel before comparing")
+        polygons.append(poly)
+    index=STRtree(polygons)
+    issues=[set() for _ in polygons]
+    edges,points=[],[]
+    pairs=0
+    for i,a in enumerate(polygons):
+        for j in sorted(int(k) for k in index.query(a) if k>i):
+            pairs+=1
+            if pairs>50000:
+                raise ValueError("Dense layer: split and review cross-boundary pairs")
+            b=polygons[j]
+            if a.disjoint(b):
+                continue
+            if a.equals(b):
+                left=right="duplicate"
+            elif a.covers(b):
+                left,right="contains","inside"
+            elif b.covers(a):
+                left,right="inside","contains"
+            elif a.touches(b):
+                length=a.intersection(b).length
+                if length:
+                    edges.append([i,j,length])
+                else:
+                    points.append([i,j])
+                continue
+            else:
+                left=right="overlap"
+            issues[i].add(left)
+            issues[j].add(right)
+    return dict(issues=[sorted(group) for group in issues],shared_edges=edges,point_contacts=points)

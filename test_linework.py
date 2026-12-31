@@ -60,3 +60,32 @@ class LineworkTests(unittest.TestCase):
             self.assertEqual(result["areas_m2"],[400])
             self.assertEqual(result["excluded_other_entities"],1)
             self.assertEqual(result["duplicate_edges"],0)
+
+class SpatialConflicts(unittest.TestCase):
+    def inspect(self, rings):
+        from linework import review_relationships
+        return review_relationships([a for a in rings])
+    def ring(self,x,size=20):
+        return [a for a,b in box(x,size)]+[(x,0)]
+
+    def test_overlap(self):
+        self.assertEqual(self.inspect([self.ring(0),self.ring(10)])["issues"],[["overlap"],["overlap"]])
+
+    def test_containment(self):
+        small=[(x,y+5) for x,y in self.ring(5,5)]
+        self.assertEqual(self.inspect([self.ring(0),small])["issues"],[["contains"],["inside"]])
+
+    def test_shared_frontage(self):
+        report=self.inspect([self.ring(0),self.ring(20)])
+        self.assertEqual(report["issues"],[[],[]])
+        self.assertEqual(report["shared_edges"],[[0,1,20.0]])
+
+    def test_point_contact(self):
+        corner=[(x,y+20) for x,y in self.ring(20)]
+        report=self.inspect([self.ring(0),corner])
+        self.assertEqual(report["shared_edges"],[])
+        self.assertEqual(report["point_contacts"],[[0,1]])
+
+    def test_resegmented_duplicate(self):
+        ring=self.ring(0)
+        self.assertEqual(self.inspect([ring,ring[:1]+[(10,0)]+ring[1:]])["issues"],[["duplicate"],["duplicate"]])
