@@ -1,6 +1,6 @@
 # Masar APC improvement ledger
 
-Accepted improvements: 100 / 1000. Notified milestones: 1, 10.
+Accepted improvements: 100 / 1000. Notified milestones: 1, 10, 100.
 
 Acceptance requires a unique ID, description, benefit, measured before/after, implementation commit and successful test evidence. Pending work is not counted.
 
