@@ -1,6 +1,6 @@
 # Masar APC improvement ledger
 
-Accepted improvements: 30 / 1000. Notified milestones: 1, 10.
+Accepted improvements: 35 / 1000. Notified milestones: 1, 10.
 
 Acceptance requires a unique ID, description, benefit, measured before/after, implementation commit and successful test evidence. Pending work is not counted.
 
@@ -41,3 +41,8 @@ Use separate branches for workstreams; reconcile accepted entries by unique ID b
 | MASAR-0028 | Nested face screening | Avoid double counting holes | No screening | Two nested faces withheld | [5098196](https://github.com/for3tb-sys/planning-ai-backend/commit/5098196ed57a23815958d013144126897ca2b11f) | [PR 2](https://github.com/for3tb-sys/planning-ai-backend/pull/2) local 28/28 test_holes_withheld | Tested module; unpublished |
 | MASAR-0029 | Interior conflict screening | Avoid interpreting crossed boundaries | No conflict flag | One crossing face withheld | [5098196](https://github.com/for3tb-sys/planning-ai-backend/commit/5098196ed57a23815958d013144126897ca2b11f) | [PR 2](https://github.com/for3tb-sys/planning-ai-backend/pull/2) local 28/28 test_no_crossing_inference | Tested module; unpublished |
 | MASAR-0030 | Layer-specific DWG line reader | Separate block, layer and arc entities | No isolated reader | One selected face, one excluded arc | [5098196](https://github.com/for3tb-sys/planning-ai-backend/commit/5098196ed57a23815958d013144126897ca2b11f) | [PR 2](https://github.com/for3tb-sys/planning-ai-backend/pull/2) local 28/28 test_dwg_layer_isolation | Tested module; unpublished |
+| MASAR-0031 | Partial overlap detection | Flag both affected polygons | No relationship classifier | Overlapping squares both flagged | [1c90241](https://github.com/for3tb-sys/planning-ai-backend/commit/1c9024161198c12fb2ba1e8cbc8859d286edb7bd) | Local 33/33 test_overlap | Tested module; unpublished |
+| MASAR-0032 | Directional containment | Distinguish outer from inner parcel | No relationship classifier | Contains/inside pair | [1c90241](https://github.com/for3tb-sys/planning-ai-backend/commit/1c9024161198c12fb2ba1e8cbc8859d286edb7bd) | Local 33/33 test_containment | Tested module; unpublished |
+| MASAR-0033 | Shared boundary measurement | Measure adjacent edges without claiming road access | No relationship classifier | 1999 shared edges on 2000 adjacent squares | [1c90241](https://github.com/for3tb-sys/planning-ai-backend/commit/1c9024161198c12fb2ba1e8cbc8859d286edb7bd) | Local 33/33 test_shared_frontage | Tested module; unpublished |
+| MASAR-0034 | Corner contact separation | Avoid attributing frontage to a vertex | No relationship classifier | Point only, zero shared edges | [1c90241](https://github.com/for3tb-sys/planning-ai-backend/commit/1c9024161198c12fb2ba1e8cbc8859d286edb7bd) | Local 33/33 test_point_contact | Tested module; unpublished |
+| MASAR-0035 | Topological duplicate check | Recognize redundant collinear vertices | No relationship classifier | Both rings flagged | [1c90241](https://github.com/for3tb-sys/planning-ai-backend/commit/1c9024161198c12fb2ba1e8cbc8859d286edb7bd) | Local 33/33 test_resegmented_duplicate | Tested module; unpublished |
