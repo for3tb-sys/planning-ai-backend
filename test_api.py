@@ -78,3 +78,32 @@ class ApiTests(unittest.TestCase):
         bad=self.client.options("/smart-plan/import-cad",headers={**h,"Origin":"https://untrusted.invalid"})
         self.assertEqual(bad.status_code,400)
         self.assertNotIn("access-control-allow-origin",bad.headers)
+
+
+    def test_blank_metadata(self):
+        for key in ("parcel_layer","rule_reference"):
+            response=self.post(data={**self.data,key:"   "})
+            self.assertEqual(response.status_code,422)
+            self.assertIn("blank",response.json()["detail"])
+
+    def test_worker_dispatch(self):
+        import inspect
+        from cad_import import import_cad
+        self.assertFalse(inspect.iscoroutinefunction(import_cad))
+
+    def test_empty_file(self):
+        with patch("cad_import.extract_dxf") as parse:
+            response=self.post(payload=b"")
+            self.assertEqual(response.status_code,422)
+            parse.assert_not_called()
+
+    def test_limit_before_geometry_expansion(self):
+        with patch("cad_import.analyze") as screen:
+            screen.return_value={}
+            doc=ezdxf.new()
+            for i in range(2001):
+                doc.modelspace().add_lwpolyline([(i,0),(i+1,0),(i,1)],close=True,dxfattribs={"layer":"PARCEL"})
+            with patch("ezdxf.readfile",return_value=doc):
+                response=self.post()
+            self.assertEqual(response.status_code,422)
+            screen.assert_not_called()

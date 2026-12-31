@@ -25,20 +25,27 @@ def extract_dxf(path, layer, scale):
             continue
         if ring[0] != ring[-1]:
             ring.append(ring[0])
+        if len(features) >= 2000:
+            raise HTTPException(422,"More than 2000 supported parcels")
         features.append({"type":"Feature","geometry":{"type":"Polygon","coordinates":[ring]}})
     return features, skipped
 
 @router.post("/import-cad")
-async def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_length=1, max_length=255),
+# FastAPI runs sync handlers on worker threads so conversion does not block the event loop.
+def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_length=1, max_length=255),
                      meters_per_unit: float = Form(..., gt=0, le=1000),
                      min_area_m2: float = Form(..., gt=0, le=1e9),
                      rule_reference: str = Form(..., min_length=1, max_length=500)):
+    if not parcel_layer.strip() or not rule_reference.strip():
+        raise HTTPException(422,"Layer and rule reference cannot be blank")
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in (".dwg",".dxf"):
         raise HTTPException(415,"Only DWG and DXF supported")
     with tempfile.TemporaryDirectory() as directory:
         source = Path(directory)/("input"+suffix)
-        data = await file.read(25*1024*1024+1)
+        data = file.file.read(25*1024*1024+1)
+        if not data:
+            raise HTTPException(422,"Empty CAD file")
         if len(data)>25*1024*1024:
             raise HTTPException(413,"Maximum file size 25 MiB")
         source.write_bytes(data)
@@ -57,6 +64,8 @@ async def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(...,
                 raise HTTPException(422,"DWG conversion failed")
         try:
             features, skipped = extract_dxf(target,parcel_layer,meters_per_unit)
+        except HTTPException:
+            raise
         except Exception:
             raise HTTPException(422,"Unable to parse CAD file")
         if not features:
@@ -66,3 +75,4 @@ async def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(...,
         return {"selected_layer":parcel_layer,"skipped_polylines":skipped,
                 "coverage":"Closed straight model-space LWPOLYLINE entities only; user-confirmed units; DWG entity-only conversion (no block expansion or metadata extraction)",
                 "analysis":result}
+
