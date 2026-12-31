@@ -1,3 +1,4 @@
+from site_review import apply_site_review
 from dwg_objects import NON_PLAN, check_scale, recover
 import shutil
 from geometry_review import GeometryReview
@@ -133,16 +134,7 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                 n for n in names if n.strip().casefold() not in NON_PLAN and len(n)<=255)[:30]})
         result = analyze(PlanRequest(geojson={"type":"FeatureCollection","features":features},
                          coordinate_unit="m",min_area_m2=min_area_m2,rule_reference=rule_reference))
-        normalized = parcel_layer.casefold().replace("_"," ").replace("-"," ")
-        if any(word in normalized for word in ("site boundary","site poundary","site bndy","حدود الموقع")):
-            for row in result["results"]:
-                if row["area_m2"] is not None:
-                    row["measured_area_m2"] = row["area_m2"]
-                    row.update(area_m2=None, status="needs_review", reason="Site boundary only")
-                    row.pop("deficit_m2",None)
-            result["counts"] = {"pass":0,"fail":0,"needs_review":len(result["results"])}
-            result["scope"] = "Possible site boundary; measurement only"
+        apply_site_review(parcel_layer, result)
         return {"reader":reader,"geometry_review":diagnostics,"selected_layer":parcel_layer,"skipped_polylines":skipped,
                 "coverage":"Closed straight model-space polylines only; LINE diagnostics separate; user-confirmed units; no block expansion or arc approximation",
                 "analysis":result}
-
