@@ -81,3 +81,40 @@ class ReviewApiTests(unittest.TestCase):
             doc.saveas(p)
             result=self.api.post(payload=p.read_bytes()).json()
             self.assertEqual(result["review"]["gaps"],{"count":1,"area_m2":100})
+
+    def test_dxf_context(self):
+        import tempfile,ezdxf
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"context.dxf"
+            p.write_bytes(self.api.dxf)
+            doc=ezdxf.readfile(p)
+            for name,pts in [("SITE",[(-1,-2),(35,-2),(35,25),(-1,25)]),
+                             ("ROADS",[(0,-2),(20,-2),(20,0),(0,0)])]:
+                doc.layers.new(name)
+                doc.modelspace().add_lwpolyline(pts,close=True,dxfattribs={"layer":name})
+            doc.saveas(p)
+            self.api.data.update(site_layer="SITE",road_layer="ROADS")
+            r=self.api.post(payload=p.read_bytes()).json()
+            rows=r["review"]["context"]["rows"]
+            self.assertEqual(rows[0]["road_contact"],20)
+            self.assertEqual(rows[1]["outside"],100)
+            self.assertEqual(r["analysis"]["results"][1]["status"],"needs_review")
+            self.api.data.update(road_layer="OTHER")
+            r=self.api.post(payload=p.read_bytes()).json()
+            self.assertEqual(r["analysis"]["counts"]["needs_review"],2)
+            self.api.data.update(road_layer="PARCEL")
+            self.assertEqual(self.api.post(payload=p.read_bytes()).status_code,422)
+
+    def test_curves_and_insert_preview_only(self):
+        import tempfile,ezdxf
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"case.dxf"
+            p.write_bytes(self.api.dxf)
+            doc=ezdxf.readfile(p)
+            doc.modelspace().add_circle((10,10),5,dxfattribs={"layer":"PARCEL"})
+            doc.blocks.new("TESTBLOCK").add_line((0,0),(4,4))
+            doc.modelspace().add_blockref("TESTBLOCK",(2,3),dxfattribs={"layer":"PARCEL"})
+            doc.saveas(p)
+            r=self.api.post(payload=p.read_bytes()).json()
+            self.assertEqual(len(r["review"]["auxiliary"]["paths"]),2)
+            self.assertEqual(len(r["analysis"]["results"]),2)

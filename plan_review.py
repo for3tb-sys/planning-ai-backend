@@ -21,10 +21,11 @@ def layer_kind(layer):
     name = re.sub(r"[\s_.-]+", "", layer.casefold())
     groups = {
         "site": ("siteboundary","sitepoundary","sitebndy","حدودالموقع","حدودالمخطط","planboundary","plotboundaryoverall"),
+        "annotation": ("anno","dimension","opening","أبعاد","ابعاد","تعليق","جدول","legend","titleblock"),
         "road": ("road","street","شوارع","طرق","شارع","طريق"),
         "park": ("parkland","garden","حديقة","حدائق","greenspace"),
         "block": ("block","بلوك"),
-        "building": ("building","مباني","مبنى"),
+        "building": ("building","roof","أسطح","اسطح","مباني","مبنى"),
         "parcel": ("parcel","plot","قطع","قسيمة"),
     }
     for kind, terms in groups.items():
@@ -74,3 +75,74 @@ def finish_review(features, analysis, kind, unit, rule, confirmed_parcels):
             pass
     return {"version":2,"rule":rule,"kind":kind,"unit_hint":unit,
             "parcel_confirmed":confirmed_parcels,"gaps":gaps,"rings":rings}
+
+
+def spatial_context(doc, names, scale, features, analysis, review):
+    """Explicit, separate DXF reference layers, never inferred from adjacency alone."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    from shapely.errors import GEOSException
+    if not any(names):
+        return None
+    site, roads=names
+    if not review["unit_hint"] or not analysis["relationships"]["complete"]:
+        return {"status":"incomplete"}
+    grouped={name:[] for name in names if name}
+    try:
+        for name in grouped:
+            if name not in doc.layers:
+                return {"status":"incomplete"}
+            layer=doc.layers.get(name)
+            if layer.is_frozen() or layer.is_off():
+                return {"status":"incomplete"}
+        budget=15000
+        for e in doc.modelspace():
+            if e.dxf.layer not in grouped or e.dxftype() in ("TEXT","MTEXT","DIMENSION"):
+                continue
+            if (e.dxftype()!="LWPOLYLINE" or e.has_arc or not e.closed or e.dxf.get("invisible",0)
+                    or not e.dxf.extrusion.isclose((0,0,1)) or len(e)>500 or len(e)<3):
+                return {"status":"incomplete"}
+            budget-=len(e)
+            if budget<0:
+                return {"status":"incomplete"}
+            points=[(x*scale,y*scale) for x,y in e.get_points("xy")]
+            if not all(abs(v)<=1e8 for p in points for v in p):
+                return {"status":"incomplete"}
+            poly=Polygon(points)
+            if not poly.is_valid or poly.area<=0:
+                return {"status":"incomplete"}
+            grouped[e.dxf.layer].append(poly)
+        if (any(not group for group in grouped.values()) or (site and len(grouped[site])!=1)
+                or len(features)>500 or not all(review["rings"])):
+            return {"status":"incomplete"}
+        boundary=grouped[site][0] if site else None
+        streets=unary_union(grouped[roads]) if roads else None
+        results=[]
+        for ring in review["rings"]:
+            p=Polygon(ring)
+            results.append({
+                "outside":p.difference(boundary).area if site else None,
+                "road_overlap":p.intersection(streets).area if roads else None,
+                "road_contact":p.boundary.intersection(streets.boundary).length if roads else None})
+        return {"status":"checked","rows":results}
+    except (ValueError,GEOSException,OverflowError):
+        return {"status":"incomplete"}
+
+
+def gate_context(analysis,context):
+    if not context:
+        return
+    for i,row in enumerate(analysis["results"]):
+        if row["status"]=="needs_review":
+            continue
+        reason=None
+        if context["status"]!="checked":
+            reason="Reference layer incomplete"
+        else:
+            measurements=context["rows"][i]
+            if (measurements["outside"] or measurements["road_overlap"] or measurements["road_contact"]==0):
+                reason="Reference geometry conflict"
+        if reason:
+            row.update(status="needs_review",area_m2=None,reason=reason)
+            row.pop("deficit_m2",None)
+    analysis["counts"]={s:sum(r["status"]==s for r in analysis["results"]) for s in ("pass","fail","needs_review")}

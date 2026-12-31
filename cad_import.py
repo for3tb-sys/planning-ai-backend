@@ -1,9 +1,9 @@
-from plan_review import layer_kind, resolve_rule, finish_review
+from plan_review import spatial_context, gate_context, layer_kind, resolve_rule, finish_review
 from dwg_objects import METERS, read_original_units
 from site_review import apply_site_review
 from dwg_objects import NON_PLAN, check_scale, recover
 import shutil
-from geometry_review import GeometryReview
+from geometry_review import GeometryReview, auxiliary_paths
 import subprocess
 import tempfile
 from pathlib import Path
@@ -20,6 +20,8 @@ def extract_dxf(path, layer, scale, names=None, verify_units=True, review=None):
         check_scale(unit_code,scale)
         if review is not None:
             review.unit=METERS.get(unit_code)
+            if getattr(review,"references",False):
+                review.doc=doc
     features = []
     skipped = 0
     review = review or GeometryReview()
@@ -92,7 +94,8 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                      min_area_m2: float = Form(..., gt=0, le=1e9),
                      rule_reference: str = Form(..., min_length=1, max_length=500),
                      review_v2: bool = Form(False), profile: str = Form("",max_length=32),
-                     scope_confirmed: bool = Form(False), parcel_confirmed: bool = Form(False)):
+                     scope_confirmed: bool = Form(False), parcel_confirmed: bool = Form(False),
+                     site_layer: str = Form("",max_length=255), road_layer: str = Form("",max_length=255)):
     rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference)
     review_v2=review_v2 or bool(rule)
     kind=layer_kind(parcel_layer)
@@ -101,6 +104,10 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
     if parcel_layer.strip().casefold() in NON_PLAN:
         raise HTTPException(422, {'code':'non_plan_layer'})
     suffix = Path(file.filename or "").suffix.lower()
+    refs=(site_layer.strip(),road_layer.strip())
+    fields=[s.casefold() for s in (parcel_layer.strip(),*refs) if s]
+    if any(refs) and (not review_v2 or suffix!=".dxf" or len(fields)!=len(set(fields))):
+        raise HTTPException(422, {"code":"reference_layers"})
     if suffix not in (".dwg",".dxf"):
         raise HTTPException(415,"Only DWG and DXF supported")
     with tempfile.TemporaryDirectory() as directory:
@@ -134,6 +141,7 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
         try:
             review=GeometryReview()
             review.extended=review_v2
+            review.references=review_v2 and suffix==".dxf"
             features, skipped = extract_dxf(target,parcel_layer,meters_per_unit,names,suffix==".dxf",review)
             if suffix==".dwg" and not features:
                 review=GeometryReview()
@@ -159,6 +167,12 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
         extra={}
         if review_v2:
             extra["review"]=finish_review(features,result,kind,getattr(review,"unit",None),rule,parcel_confirmed)
+            if suffix==".dxf" and review.unit and any(review.excluded[k] for k in ("ARC","CIRCLE","INSERT","curved")):
+                extra["review"]["auxiliary"]=auxiliary_paths(review.doc,parcel_layer,meters_per_unit)
+            if any(refs):
+                ctx=spatial_context(review.doc,refs,meters_per_unit,features,result,extra["review"])
+                gate_context(result,ctx)
+                extra["review"]["context"]=ctx
         return {**extra,"reader":reader,"geometry_review":diagnostics,"selected_layer":parcel_layer,"skipped_polylines":skipped,
                 "coverage":"Closed straight model-space polylines only; LINE diagnostics separate; user-confirmed units; no block expansion or arc approximation",
                 "analysis":result}
