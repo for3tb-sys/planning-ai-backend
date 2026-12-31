@@ -5,6 +5,7 @@
 !masar_security.py
 !smart_plan.py
 !cad_import.py
+!site_review.py
 !dwg_objects.py
 !geometry_review.py
 !linework.py
