@@ -12,3 +12,5 @@
 !test_*.py
 !plan_review.py
 !area_rules.json
+!parcel_rules.json
+!parcel_engine.py

@@ -82,6 +82,7 @@ def spatial_context(doc, names, scale, features, analysis, review):
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
     from shapely.errors import GEOSException
+    from parcel_engine import street_edges
     if not any(names):
         return None
     site, roads=names
@@ -117,10 +118,12 @@ def spatial_context(doc, names, scale, features, analysis, review):
             return {"status":"incomplete"}
         boundary=grouped[site][0] if site else None
         streets=unary_union(grouped[roads]) if roads else None
+        road_boundary=streets.boundary if roads else None
         results=[]
         for ring in review["rings"]:
             p=Polygon(ring)
             results.append({
+                **(street_edges(ring,road_boundary) if roads else {}),
                 "outside":p.difference(boundary).area if site else None,
                 "road_overlap":p.intersection(streets).area if roads else None,
                 "road_contact":p.boundary.intersection(streets.boundary).length if roads else None})

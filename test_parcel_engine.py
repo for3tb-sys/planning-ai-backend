@@ -1,0 +1,116 @@
+import unittest
+import math
+from parcel_engine import CATALOG, compare, angles, parse_label, summarize, evaluate
+
+
+class RuleTests(unittest.TestCase):
+    def test_targets(self):
+        self.assertEqual(len(CATALOG),43)
+        for code,r in CATALOG.items():
+            with self.subTest(code=code):
+                t=r["target"]
+                self.assertEqual(compare(r,None),"missing")
+                if type(t) is bool:
+                    self.assertEqual(compare(r,t),"pass")
+                    self.assertEqual(compare(r,not t),"fail")
+                    self.assertEqual(compare(r,0),"verify")
+                    continue
+                for v in [True,math.inf,-1,float("nan"),"10"]:
+                    self.assertEqual(compare(r,v),"verify")
+                if r["op"]=="BETWEEN":
+                    self.assertEqual([compare(r,v) for v in (19,20,65,66)],["fail","pass","pass","fail"])
+                else:
+                    self.assertEqual(compare(r,t),"verify" if "CF-25" in r["cases"] else "pass")
+                    self.assertEqual(compare(r,t-1),"pass" if r["op"]=="<=" else "fail")
+                    self.assertEqual(compare(r,t+1),"pass" if r["op"]==">=" else "fail")
+
+    def test_labels(self):
+        self.assertEqual(parse_label("units=٣;entrances=۰;partition=1"),
+                         {"units":3,"entrances":0,"partition":True})
+        for bad in ("partition=2","units=0","units=1;units=1","units=3.5","unknown=0","units=-3"):
+            with self.assertRaises(ValueError):
+                parse_label(bad)
+
+    def test_orientation_and_extra_points(self):
+        shape=[(1,1),(1,3),(2,3),(3,3),(3,1),(1,1)]
+        self.assertTrue(angles(shape)["rectangle"])
+        shape=[(0,0),(4,0),(4,1),(1,1),(1,4),(0,4),(0,0)]
+        for points in (shape,shape[::-1]):
+            self.assertEqual(angles(points)["angle_max"],270)
+
+    def test_coverage(self):
+        self.assertIsNone(summarize([[dict(state="missing")]])["compliance"])
+        self.assertIsNone(summarize([[dict(state="excluded")]])["coverage"])
+        report=summarize([[dict(state=s) for s in ("pass","missing","verify","fail","excluded")]])
+        self.assertEqual((report["coverage"],report["compliance"]),(50,50))
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        import test_api
+        self.api=test_api.ApiTests()
+        self.api.setUp()
+        self.addCleanup(self.api.doCleanups)
+        self.api.data.update(profile="RYD-1010",scope_confirmed="true",rule_reference="RYD-1010",parcel_confirmed="true")
+
+    def report(self, texts=(), roads=(), **data):
+        import ezdxf,tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"demo.dxf"
+            path.write_bytes(self.api.dxf)
+            doc=ezdxf.readfile(path)
+            doc.layers.new("MASAR_FACTS")
+            for xy,label in texts:
+                doc.modelspace().add_text(label,dxfattribs={"layer":"MASAR_FACTS","insert":xy})
+            if roads:
+                doc.layers.new("STREETS")
+                for pts in roads:
+                    doc.modelspace().add_lwpolyline(pts,close=True,dxfattribs={"layer":"STREETS"})
+                data["road_layer"]="STREETS"
+            doc.saveas(path)
+            response=self.api.post(payload=path.read_bytes(),data={**self.api.data,**data})
+            self.assertEqual(response.status_code,200,response.text[:200])
+            result=response.json()["review"]["checks"]
+            return [{v["id"]:v for v in row} for row in result["rows"]]
+
+    def test_no_inferred_approval(self):
+        a,b=self.report()
+        self.assertEqual(a["RYD-1010"]["state"],"pass")
+        self.assertEqual(b["RYD-1010"]["state"],"fail")
+        self.assertEqual(a["RYD-0949"]["state"],"excluded")
+        for code in ["RYD-0935","RYD-0951","RYD-1012","RYD-1011","RYD-1014"]:
+            self.assertEqual(a[code]["state"],"missing")
+
+    def test_declarations_and_conflicting_labels(self):
+        a,b=self.report([((5,5),"units=3;entrances=0;partition=1;subdivision=0"),
+                         ((32,2),"units=2"),((35,4),"units=3")])
+        for code,status in [(1012,"pass"),(951,"fail"),(1013,"pass"),(1014,"fail")]:
+            self.assertEqual(a[f"RYD-{code:04}"]["state"],status)
+        self.assertEqual(b["RYD-1012"]["state"],"verify")
+
+    def test_road_completeness(self):
+        road=[[(0,-10),(20,-10),(20,0),(0,0)]]
+        a,b=self.report(roads=road,roads_complete="true")
+        self.assertEqual(a["RYD-1011"]["value"],20)
+        self.assertEqual(b["RYD-0935"]["state"],"fail")
+        self.assertEqual(b["RYD-1010"]["state"],"fail")
+        a,b=self.report(roads=road)
+        self.assertEqual(a["RYD-1011"]["state"],"missing")
+        self.assertEqual(b["RYD-0935"]["state"],"missing")
+
+    def test_partial_road_contact(self):
+        a,_=self.report(roads=[[(0,-1),(10,-1),(10,0),(0,0)]],roads_complete="true")
+        self.assertEqual(a["RYD-1011"]["state"],"verify")
+
+    def test_contradictory_evidence(self):
+        a,_=self.report([((8,8),"entrances=0;collector_direct=1")])
+        self.assertEqual(a["RYD-0951"]["state"],"verify")
+
+    def test_angle_conflict(self):
+        ring=[[0,0],[10,0],[5,5*math.sqrt(3)],[0,0]]
+        review={"rings":[ring],"rule":{"id":"RYD-1010"},"kind":"parcel","unit_hint":1,"parcel_confirmed":True}
+        record=evaluate({"relationships":{"complete":True},"results":[{"area_m2":43.3}]},review,None,1)
+        states={item["id"]:item["state"] for item in record["rows"][0]}
+        self.assertEqual(states["RYD-0948"],"excluded")
+        self.assertEqual(states["RYD-0950"],"verify")

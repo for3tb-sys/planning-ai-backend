@@ -1,3 +1,4 @@
+from parcel_engine import evaluate
 from plan_review import spatial_context, gate_context, layer_kind, resolve_rule, finish_review
 from dwg_objects import METERS, read_original_units
 from site_review import apply_site_review
@@ -95,7 +96,8 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                      rule_reference: str = Form(..., min_length=1, max_length=500),
                      review_v2: bool = Form(False), profile: str = Form("",max_length=32),
                      scope_confirmed: bool = Form(False), parcel_confirmed: bool = Form(False),
-                     site_layer: str = Form("",max_length=255), road_layer: str = Form("",max_length=255)):
+                     site_layer: str = Form("",max_length=255), road_layer: str = Form("",max_length=255),
+                     roads_complete: bool = Form(False)):
     rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference)
     review_v2=review_v2 or bool(rule)
     kind=layer_kind(parcel_layer)
@@ -164,6 +166,7 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
         result = analyze(PlanRequest(geojson={"type":"FeatureCollection","features":features},
                          coordinate_unit="m",min_area_m2=min_area_m2,rule_reference=rule_reference))
         apply_site_review(parcel_layer, result)
+        original_rows=[dict(row) for row in result["results"]] if rule else []
         extra={}
         if review_v2:
             extra["review"]=finish_review(features,result,kind,getattr(review,"unit",None),rule,parcel_confirmed)
@@ -173,6 +176,12 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                 ctx=spatial_context(review.doc,refs,meters_per_unit,features,result,extra["review"])
                 gate_context(result,ctx)
                 extra["review"]["context"]=ctx
+            if rule:
+                review_data=extra["review"]
+                # A missing road contact must not erase independent area evidence.
+                original={**result, "results":original_rows}
+                review_data["checks"]=evaluate(original,review_data,getattr(review,"doc",None),
+                                               meters_per_unit,bool(refs[1] and roads_complete))
         return {**extra,"reader":reader,"geometry_review":diagnostics,"selected_layer":parcel_layer,"skipped_polylines":skipped,
                 "coverage":"Closed straight model-space polylines only; LINE diagnostics separate; user-confirmed units; no block expansion or arc approximation",
                 "analysis":result}

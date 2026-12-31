@@ -1,0 +1,213 @@
+"""MP parcel screening; every rule occurrence retains scope, evidence and disposition."""
+import json
+import math
+import re
+from collections import Counter
+from pathlib import Path
+
+CATALOG = json.loads(Path(__file__).with_name("parcel_rules.json").read_text(encoding="utf-8"))
+DECLARED = {"units", "entrances", "collector_direct", "junction_direct", "partition", "subdivision"}
+FLAGS = DECLARED - {"units", "entrances"}
+STATES = ("pass", "fail", "missing", "verify", "incomplete", "excluded")
+
+
+def parse_label(text):
+    """Only structured TEXT on MASAR_FACTS. No inference from absence of a label."""
+    facts = {}
+    if len(text) > 200:
+        raise ValueError("label limit")
+    for field in text.split(";"):
+        key, sep, value = field.partition("=")
+        key, value = key.strip().lower(), value.strip()
+        if not sep or key not in DECLARED or key in facts or not re.fullmatch(r"[0-9٠-٩۰-۹]{1,5}", value):
+            raise ValueError("invalid label")
+        n = int(value)
+        if (key in FLAGS and n > 1) or (key == "units" and n == 0):
+            raise ValueError("invalid value")
+        facts[key] = bool(n) if key in FLAGS else n
+    return facts
+
+
+def labels(doc, rings, scale):
+    from shapely import STRtree, Polygon, Point
+    values, ambiguous = {}, set()
+    if doc is None or "MASAR_FACTS" not in doc.layers:
+        return values, ambiguous
+    layer = doc.layers.get("MASAR_FACTS")
+    if layer.is_off() or layer.is_frozen():
+        return values, ambiguous
+    polygons = [Polygon(r) if r else None for r in rings]
+    tree = STRtree(polygons)
+    count = 0
+    for entity in doc.modelspace():
+        if entity.dxf.layer.casefold() != "masar_facts" or entity.dxftype()!="TEXT" or entity.dxf.get("invisible",0):
+            continue
+        count += 1
+        if count > 4000:
+            return {}, set(range(len(rings)))
+        if not entity.dxf.extrusion.isclose((0,0,1)):
+            continue
+        pos = entity.get_placement()[1]
+        point = Point(pos.x*scale, pos.y*scale)
+        owners = [int(i) for i in tree.query(point, predicate="intersects")]
+        if len(owners)!=1 or not point.within(polygons[owners[0]]):
+            ambiguous.update(owners)
+            continue
+        i = owners[0]
+        try:
+            if i in values:
+                raise ValueError("multiple labels")
+            values[i] = parse_label(entity.dxf.text)
+        except ValueError:
+            ambiguous.add(i)
+    return values, ambiguous
+
+
+def vertices(ring):
+    # Ignore intermediate points on a straight side. Preserve actual turns.
+    pts = ring[:-1]
+    kept = []
+    for i, (x,y) in enumerate(pts):
+        a,b = pts[i-1]
+        c,d = pts[(i+1)%len(pts)]
+        incoming, outgoing = (x-a,y-b),(c-x,d-y)
+        cross = incoming[0]*outgoing[1]-incoming[1]*outgoing[0]
+        dot = incoming[0]*outgoing[0]+incoming[1]*outgoing[1]
+        if abs(cross) <= 1e-12*abs(dot) and dot > 0:
+            continue
+        kept.append((x,y,math.degrees(math.atan2(cross,dot))))
+    return kept
+
+
+def angles(ring):
+    corners = vertices(ring)
+    if len(corners)<3:
+        raise ValueError("missing corners")
+    sign = 1 if sum(c[2] for c in corners)>0 else -1
+    values = [180-sign*c[2] for c in corners]
+    rectangle = len(values)==4 and all(abs(a-90)<1e-8 for a in values)
+    return {"rectangle":rectangle, "angle_min":min(values), "angle_max":max(values)}
+
+
+def street_edges(ring, boundary):
+    from shapely.geometry import LineString
+    sides = [(x,y) for x,y,_ in vertices(ring)]
+    lengths = []
+    partial = False
+    for a,b in zip(sides, sides[1:]+sides[:1]):
+        edge = LineString([a,b])
+        shared = edge.intersection(boundary).length
+        if not shared:
+            continue
+        if not math.isclose(shared,edge.length,rel_tol=1e-10,abs_tol=1e-9):
+            partial = True
+        else:
+            lengths.append(edge.length)
+    return {"full_edges":len(lengths), "partial_edge":partial,
+            "shortest_edge":min(lengths) if lengths and not partial else None}
+
+
+def compare(rule, value):
+    if value is None:
+        return "missing"
+    target, op = rule["target"], rule["op"]
+    if op in ("REQUIRED","PROHIBITED"):
+        if type(value) is not bool:
+            return "verify"
+        ok = value is target
+    else:
+        if type(value) not in (int,float) or not math.isfinite(value) or value < 0:
+            return "verify"
+        if rule["unit"]=="عدد" and type(value) is not int:
+            return "verify"
+        if "CF-25" in rule["cases"] and abs(value-target)<=1e-7:
+            return "verify"
+        if op == "BETWEEN":
+            ok = target[0] <= value <= target[1]
+        elif op == "=":
+            ok = value == target
+        elif op == ">=":
+            ok = value >= target
+        elif op == "<=":
+            ok = value <= target
+        else:
+            return "incomplete"
+    return "pass" if ok else "fail"
+
+
+def summarize(rows):
+    counts = Counter(item["state"] for row in rows for item in row)
+    decided = counts["pass"]+counts["fail"]
+    total = sum(counts.values())-counts["excluded"]
+    return {"counts":{k:counts[k] for k in STATES}, "applicable":total, "decided":decided,
+            "compliance":round(100*counts["pass"]/decided,2) if decided else None,
+            "coverage":round(100*decided/total,2) if total else None}
+
+
+def evaluate(analysis, review, doc, scale, roads_complete=False):
+    profile = review["rule"]["id"]
+    rules = {k:v for k,v in CATALOG.items() if v["profile"] in ("common",profile)}
+    rings = review["rings"]
+    declared, ambiguous = labels(doc, rings, scale)
+    rows = []
+    context = review.get("context") or {}
+    for i,parcel in enumerate(analysis["results"]):
+        evidence, hold = {}, {}
+        ring = rings[i]
+        block = None
+        if not analysis["relationships"]["complete"]:
+            block = ("incomplete","spatial")
+        elif not review["unit_hint"] or not review["parcel_confirmed"]:
+            block = ("missing","scope")
+        elif review["kind"] not in ("parcel","unknown") or parcel.get("issues"):
+            block = ("verify","geometry")
+        elif not ring:
+            block = ("incomplete","geometry")
+        if not block:
+            evidence.update(angles(ring))
+            evidence.update(declared.get(i,{}))
+            evidence["plot_area"] = parcel.get("area_m2")
+            if i in ambiguous:
+                hold.update({key:"ambiguous" for key in DECLARED})
+            if evidence.get("entrances")==0 and (evidence.get("collector_direct") or evidence.get("junction_direct")):
+                hold.update({key:"ambiguous" for key in ("entrances","collector_direct","junction_direct")})
+            if context.get("status")=="checked":
+                c = context["rows"][i]
+                if c["road_overlap"] or c["outside"]:
+                    block = ("verify","geometry")
+                elif c["road_contact"] is not None:
+                    if c["full_edges"] or roads_complete:
+                        evidence["road_edges"]=c["full_edges"]
+                    if c["partial_edge"]:
+                        hold.update(road_edges="partial",plot_width="partial")
+                    elif evidence["rectangle"] and roads_complete:
+                        evidence["plot_width"]=c["shortest_edge"]
+                    elif not evidence["rectangle"]:
+                        hold["plot_width"]="irregular"
+            elif context:
+                block = ("incomplete","reference")
+        row=[]
+        for code,rule in rules.items():
+            key = rule["key"]
+            value = evidence.get(key)
+            reason = None
+            if block:
+                state,reason=block
+                value=None
+            elif key in hold:
+                state,reason="verify",hold[key]
+            elif key=="rectangle" and not value:
+                state,reason="excluded","EX-18"
+            elif key in ("angle_min","angle_max") and evidence["rectangle"]:
+                state,reason="excluded","regular"
+                value=None
+            elif key=="plot_area" and value is None:
+                state,reason="verify","geometry"
+            else:
+                state=compare(rule,value)
+                if state=="verify" and "CF-25" in rule["cases"]:
+                    reason="CF-25"
+            row.append({"id":code,"state":state,"value":value,"reason":reason})
+        rows.append(row)
+    return {"version":1,"profile":profile,"rules":rules,"rows":rows,
+            "summary":summarize(rows),"roads_complete":roads_complete}
