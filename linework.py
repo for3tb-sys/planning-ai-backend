@@ -36,10 +36,15 @@ def review_lines(segments, meters_per_unit):
     holes={ring.normalize().wkb for face in faces.geoms for ring in face.interiors}
     areas=[]
     nested=ambiguous=0
+    comparisons=0
     for face in faces.geoms:
+        candidates=tree.query(face)
+        comparisons+=len(candidates)
+        if comparisons>100000:
+            raise ValueError("Split dense linework for manual review")
         if face.interiors or face.exterior.normalize().wkb in holes:
             nested+=1
-        elif any(face.relate_pattern(lines[i],"T********") for i in tree.query(face)):
+        elif any(face.relate_pattern(lines[i],"T********") for i in candidates):
             ambiguous+=1
         else:
             areas.append(face.area)

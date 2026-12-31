@@ -1,5 +1,6 @@
 from dwg_objects import NON_PLAN, check_scale, recover
 import shutil
+from geometry_review import GeometryReview
 import subprocess
 import tempfile
 from pathlib import Path
@@ -8,25 +9,63 @@ from smart_plan import PlanRequest, analyze
 
 router = APIRouter(prefix="/smart-plan")
 
-def extract_dxf(path, layer, scale, names=None, verify_units=True):
+def extract_dxf(path, layer, scale, names=None, verify_units=True, review=None):
     import ezdxf
     doc = ezdxf.readfile(path)
     if verify_units:
         check_scale(doc.header.get('$INSUNITS',0), scale)
     features = []
     skipped = 0
-    for entity in doc.modelspace().query("LWPOLYLINE"):
-        if names is not None and entity.closed and not entity.has_arc and len(entity)>=3 and entity.dxf.extrusion.isclose((0,0,1)):
-            names.add(entity.dxf.layer)
-        if entity.dxf.layer != layer:
+    review = review or GeometryReview()
+    if layer in doc.layers:
+        selected = doc.layers.get(layer)
+        if selected.is_off() or selected.is_frozen():
+            raise HTTPException(422, {"code":"hidden_layer"})
+    hidden_layers={item.dxf.name.casefold() for item in doc.layers if item.is_off() or item.is_frozen()}
+    for entity in doc.modelspace():
+        kind = entity.dxftype()
+        current = entity.dxf.layer
+        if current.casefold() in hidden_layers:
             continue
-        if not entity.closed or entity.has_arc or not entity.dxf.extrusion.isclose((0,0,1)):
-            skipped += 1
+        if current != layer and names is None:
             continue
-        ring = [[float(x)*scale,float(y)*scale] for x,y in entity.get_points("xy")]
-        if len(ring) < 3:
-            skipped += 1
+        if entity.dxf.get("invisible",0):
+            if current==layer:
+                review.excluded["hidden"]+=1
+                skipped += int(kind in ("POLYLINE","LWPOLYLINE"))
             continue
+        if kind not in ("LWPOLYLINE","POLYLINE"):
+            if current==layer:
+                if kind=="LINE":
+                    review.line(tuple(entity.dxf.start),tuple(entity.dxf.end))
+                elif kind in ("ARC","CIRCLE","SPLINE","ELLIPSE","INSERT","HATCH"):
+                    review.excluded[kind]+=1
+            continue
+        legacy=kind=="POLYLINE"
+        reason=None
+        if (legacy and not entity.is_2d_polyline) or not entity.dxf.extrusion.isclose((0,0,1)):
+            reason="nonplanar"
+        elif not (entity.is_closed if legacy else entity.closed):
+            reason="open"
+        elif legacy and entity.dxf.flags & 6:
+            reason="curved"
+        elif entity.has_arc:
+            reason="curved"
+        elif len(entity)<3:
+            reason="short"
+        elif len(entity)>500:
+            reason="oversized"
+        if reason:
+            if current==layer:
+                skipped+=1
+                review.excluded[reason]+=1
+            continue
+        if names is not None:
+            names.add(current)
+        if current!=layer:
+            continue
+        points=entity.points() if legacy else entity.get_points("xy")
+        ring=[[float(pt[0])*scale,float(pt[1])*scale] for pt in points]
         if ring[0] != ring[-1]:
             ring.append(ring[0])
         if len(features) >= 2000:
@@ -69,19 +108,28 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
             try:
                 subprocess.run([converter,"-m","-o",str(target),str(source)],check=True,timeout=60,
                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                if target.stat().st_size>128*1024*1024:
+                    raise HTTPException(413,"Converted DXF exceeds processing limit")
+            except subprocess.TimeoutExpired:
+                raise HTTPException(504,"DWG conversion timed out")
             except (subprocess.SubprocessError,OSError):
                 raise HTTPException(422,"DWG conversion failed")
         try:
-            features, skipped = extract_dxf(target,parcel_layer,meters_per_unit,names,suffix==".dxf")
+            review=GeometryReview()
+            features, skipped = extract_dxf(target,parcel_layer,meters_per_unit,names,suffix==".dxf",review)
             if suffix==".dwg" and not features:
-                features, skipped = recover(source,parcel_layer,meters_per_unit,names)
+                review=GeometryReview()
+                features, skipped = recover(source,parcel_layer,meters_per_unit,names,review)
                 reader = "dwgread"
+        except subprocess.TimeoutExpired:
+            raise HTTPException(504,"DWG recovery timed out")
         except HTTPException:
             raise
         except Exception:
             raise HTTPException(422,"Unable to parse CAD file")
+        diagnostics=review.summary(meters_per_unit)
         if not features:
-            raise HTTPException(422,{"code":"no_supported_boundaries","layers":sorted(
+            raise HTTPException(422,{"code":"no_supported_boundaries","geometry_review":diagnostics,"layers":sorted(
                 n for n in names if n.strip().casefold() not in NON_PLAN and len(n)<=255)[:30]})
         result = analyze(PlanRequest(geojson={"type":"FeatureCollection","features":features},
                          coordinate_unit="m",min_area_m2=min_area_m2,rule_reference=rule_reference))
@@ -94,7 +142,7 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                     row.pop("deficit_m2",None)
             result["counts"] = {"pass":0,"fail":0,"needs_review":len(result["results"])}
             result["scope"] = "Possible site boundary; measurement only"
-        return {"reader":reader,"selected_layer":parcel_layer,"skipped_polylines":skipped,
-                "coverage":"Closed straight model-space LWPOLYLINE entities only; user-confirmed units; no block expansion or arc approximation",
+        return {"reader":reader,"geometry_review":diagnostics,"selected_layer":parcel_layer,"skipped_polylines":skipped,
+                "coverage":"Closed straight model-space polylines only; LINE diagnostics separate; user-confirmed units; no block expansion or arc approximation",
                 "analysis":result}
 

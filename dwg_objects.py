@@ -16,7 +16,7 @@ def check_scale(code, scale):
     if expected is not None and not math.isclose(expected, scale, rel_tol=1e-9):
         raise HTTPException(422, {"code":"unit_conflict","meters_per_unit":expected})
 
-def recover(source, layer, scale, names):
+def recover(source, layer, scale, names, review):
     reader = shutil.which("dwgread")
     if not reader:
         raise HTTPException(503, "DWG object reader unavailable")
@@ -40,9 +40,22 @@ def recover(source, layer, scale, names):
     features, skipped = [], 0
     with output.open("rb") as stream:
         for item in ijson.items(stream,"OBJECTS.item"):
-            if item.get("entity") != "LWPOLYLINE" or item.get("entmode") != 2:
+            if not item.get("entity") or item.get("entmode") != 2:
                 continue
-            current = layers.get(item["layer"][-1])
+            current = layers.get(item.get("layer",[None])[-1])
+            kind=item["entity"]
+            if item.get("invisible",0):
+                if current==layer:
+                    review.excluded["hidden"]+=1
+                    skipped+=int(kind=="LWPOLYLINE")
+                continue
+            if kind!="LWPOLYLINE":
+                if current==layer:
+                    if kind=="LINE":
+                        review.line(item.get("start"),item.get("end"))
+                    elif kind in ("ARC","CIRCLE","SPLINE","ELLIPSE","INSERT","HATCH","POLYLINE_2D","POLYLINE_3D"):
+                        review.excluded[kind]+=1
+                continue
             pts = item.get("points", [])
             eligible = (item.get("flag",0) & 512 and not any(item.get("bulges",[]))
                         and item.get("extrusion",[0,0,1]) == [0,0,1] and len(pts)>=3)
@@ -51,6 +64,9 @@ def recover(source, layer, scale, names):
             if current != layer:
                 continue
             if not eligible:
+                reason=("open" if not item.get("flag",0)&512 else "curved" if any(item.get("bulges",[]))
+                        else "short" if len(pts)<3 else "nonplanar")
+                review.excluded[reason]+=1
                 skipped += 1
                 continue
             if len(features)>=2000:

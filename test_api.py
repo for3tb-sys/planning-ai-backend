@@ -163,3 +163,114 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(row["measured_area_m2"],400)
         self.assertIsNone(row["area_m2"])
         self.assertNotIn("deficit_m2",row)
+
+    def drawing(self, draw):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"fixture.dxf"
+            doc=ezdxf.new("R2000")
+            doc.layers.new("PARCEL")
+            draw(doc.modelspace(),{"layer":"PARCEL"})
+            doc.saveas(p)
+            return self.post(payload=p.read_bytes())
+
+    def test_legacy_polyline(self):
+        r=self.drawing(lambda m,a:m.add_polyline2d([(0,0),(20,0),(20,20),(0,20)],close=True,dxfattribs=a))
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(r.json()["analysis"]["results"][0]["area_m2"],400)
+
+    def test_exclusion_breakdown(self):
+        def mixed(m,a):
+            m.add_lwpolyline([(0,0),(20,0),(20,20)],close=True,dxfattribs=a)
+            m.add_lwpolyline([(0,0),(20,0),(20,20)],dxfattribs=a)
+            m.add_lwpolyline([(0,0,1),(20,0,0),(20,20,0)],format="xyb",close=True,dxfattribs=a)
+            m.add_arc((0,0),3,0,90,dxfattribs=a)
+            m.add_circle((3,3),2,dxfattribs={"layer":"OTHER"})
+        r=self.drawing(mixed).json()
+        self.assertEqual(r["geometry_review"]["excluded"],{"open":1,"curved":1,"ARC":1})
+        self.assertEqual(r["skipped_polylines"],2)
+
+    def test_nonplanar_legacy(self):
+        def draw(m,a):
+            m.add_polyline3d([(0,0,0),(20,0,1),(20,20,0)],close=True,dxfattribs=a)
+        r=self.drawing(draw)
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.json()["detail"]["geometry_review"]["excluded"]["nonplanar"],1)
+
+    @staticmethod
+    def square_lines(m,a):
+        pts=[(0,0),(20,0),(20,20),(0,20),(0,0)]
+        for p,q in zip(pts,pts[1:]):
+            m.add_line(p,q,dxfattribs=a)
+
+    def test_lines_only(self):
+        r=self.drawing(self.square_lines)
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.json()["detail"]["geometry_review"]["lines"]["areas_m2"],[400])
+        self.assertNotIn("analysis",r.json())
+
+    def test_mixed_line_review(self):
+        def draw(m,a):
+            self.square_lines(m,a)
+            m.add_lwpolyline([(40,0),(60,0),(60,20),(40,20)],close=True,dxfattribs=a)
+        r=self.drawing(draw).json()
+        self.assertEqual(r["analysis"]["counts"]["pass"],1)
+        self.assertEqual(r["geometry_review"]["line_count"],4)
+        self.assertEqual(r["geometry_review"]["lines"]["status"],"needs_review")
+
+    def test_dwg_line_review(self):
+        import json
+        def convert(args,**kw):
+            target=Path(args[args.index("-o")+1])
+            if args[0].endswith("dwgread"):
+                rows=[dict(object="LAYER",name="PARCEL",handle=[0,1,7])]
+                for i,j in [([0,0],[10,0]),([10,0],[0,10]),([0,10],[0,0])]:
+                    rows.append(dict(entity="LINE",entmode=2,layer=[5,1,7,7],start=i,end=j))
+                target.write_text(json.dumps({"HEADER":{"INSUNITS":6},"OBJECTS":rows}))
+            else:
+                ezdxf.new().saveas(target)
+        with patch("cad_import.shutil.which",side_effect=lambda name:name), patch("cad_import.subprocess.run",side_effect=convert):
+            result=self.post("fixture.dwg",b"fixture")
+        self.assertEqual(result.json()["detail"]["geometry_review"]["lines"]["areas_m2"],[50])
+
+    def test_disabled_layer(self):
+        def draw(m,a):
+            m.doc.layers.get("PARCEL").off()
+            m.add_lwpolyline([(0,0),(20,0),(20,20)],close=True,dxfattribs=a)
+        r=self.drawing(draw)
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.json()["detail"]["code"],"hidden_layer")
+
+    def test_invisible_entity(self):
+        def draw(m,a):
+            m.add_lwpolyline([(0,0),(20,0),(20,20)],close=True,dxfattribs={**a,"invisible":1})
+        r=self.drawing(draw)
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.json()["detail"]["geometry_review"]["excluded"]["hidden"],1)
+
+    def test_conversion_timeout(self):
+        with patch("cad_import.shutil.which",return_value="dwg2dxf"), patch("cad_import.subprocess.run",side_effect=subprocess.TimeoutExpired("dwg2dxf",60)):
+            r=self.post("case.dwg",b"fixture")
+        self.assertEqual(r.status_code,504)
+
+    def test_dxf_output_ceiling(self):
+        def convert(args, **kw):
+            with open(args[args.index("-o")+1],"wb") as f:
+                f.truncate(128*1024*1024+1)
+        with patch("cad_import.shutil.which",return_value="dwg2dxf"),patch("cad_import.subprocess.run",side_effect=convert),patch("cad_import.extract_dxf",return_value=([],0)) as parse:
+            r=self.post("case.dwg",b"fixture")
+        self.assertEqual(r.status_code,413)
+        parse.assert_not_called()
+
+    def test_line_review_budget(self):
+        from geometry_review import GeometryReview
+        d=GeometryReview()
+        for i in range(20001):
+            d.line([i,0],[i+1,0])
+        self.assertEqual(len(d.segments),20000)
+        self.assertEqual(d.summary(1)["line_error"],"line_limit")
+
+    def test_no_hidden_suggestions(self):
+        def draw(m,a):
+            m.doc.layers.add("HIDDEN").freeze()
+            m.add_lwpolyline([(0,0),(20,0),(20,20)],close=True,dxfattribs={"layer":"HIDDEN"})
+        self.assertEqual(self.drawing(draw).json()["detail"]["layers"],[])
