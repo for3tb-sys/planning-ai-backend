@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!requirements.txt
+!main.py
+!masar_security.py
+!smart_plan.py
+!cad_import.py
+!dwg_objects.py
+!geometry_review.py
+!linework.py
+!test_*.py
