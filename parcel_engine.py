@@ -236,19 +236,65 @@ def inner_rectangles(doc, rings, scale):
     return found
 
 
+def boundary_handle(parcel):
+    raw = parcel.get("dxf_handle")
+    if isinstance(raw, str) and re.fullmatch("[0-9A-Fa-f]{1,16}", raw) and int(raw, 16):
+        return format(int(raw, 16), "X")
+
+
+def evidence_kind(key):
+    if key in DECLARED:
+        return "declaration"
+    if key in ("inner_many", "inner_triangle"):
+        return "inner_outline"
+    if key in ("plot_width", "road_edges"):
+        return "road_contact"
+    return "boundary"
+
+
+def deviation(rule, value):
+    """Signed distance outside the accepted interval in the rule's own unit."""
+    target = rule["target"]
+    if rule["op"] == "BETWEEN":
+        low, high = target
+        return value - min(max(value, low), high)
+    if rule["op"] in ("=", ">=", "<="):
+        return value - target
+
+
 def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False):
     profile = review["rule"]["id"]
     rules = {k:v for k,v in CATALOG.items() if (expanded or v["key"] not in EXTRA) and v["profile"] in ("common",profile)}
     rings = review["rings"]
+    parcels = analysis["results"]
+    context = review.get("context") or {}
+    references = context.get("rows") or []
+    indexed = len(parcels) > 1 or any("feature_index" in p for p in parcels)
+    mismatch = len(rings) != len(parcels) or any(
+        type(p.get("feature_index")) is not int or p["feature_index"] != i
+        for i, p in enumerate(parcels) if indexed)
+    if context.get("status") == "checked":
+        mismatch |= len(references) != len(parcels) or any(
+            type(c.get("feature_index")) is not int or c["feature_index"] != i
+            for i, c in enumerate(references))
+    if mismatch:
+        # Do not read declarations, geometry or references from an unrelated row.
+        rings = [None] * len(parcels)
+        doc = None
+    handles = Counter(boundary_handle(p) for p in parcels)
     inner = inner_rectangles(doc, rings, scale) if expanded else {}
     declared, ambiguous, sources = labels(doc, rings, scale)
     rows = []
-    context = review.get("context") or {}
-    for i,parcel in enumerate(analysis["results"]):
+    for i,parcel in enumerate(parcels):
         evidence, hold, exclude = {}, {}, {}
         ring = rings[i]
         block = None
-        if not analysis["relationships"]["complete"]:
+        handle = boundary_handle(parcel)
+        if mismatch:
+            block = ("incomplete", "feature_alignment")
+        elif "dxf_handle" in parcel and (not handle or handles[handle] != 1):
+            block = ("verify", "boundary_identity")
+        elif not analysis["relationships"]["complete"]:
             block = ("incomplete","spatial")
         elif not review["unit_hint"] or not review["parcel_confirmed"]:
             block = ("missing","scope")
@@ -327,6 +373,14 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
                 if state=="verify" and "CF-25" in rule["cases"]:
                     reason="CF-25"
             item = {"id":code,"state":state,"value":value,"reason":reason}
+            if not mismatch:
+                item["feature_index"] = i
+                if handle and handles[handle] == 1:
+                    item["boundary_handle"] = handle
+            if value is not None and state != "excluded":
+                item["evidence_kind"] = evidence_kind(key)
+            if state == "fail" and type(value) in (float, int):
+                item["deviation"] = deviation(rule, value)
             if not block and key not in exclude and (i, key) in sources:
                 item["handles"] = sources[i, key]
             row.append(item)

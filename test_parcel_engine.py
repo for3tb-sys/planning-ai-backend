@@ -86,6 +86,21 @@ class EngineTests(unittest.TestCase):
             result=response.json()["review"]["checks"]
             return [{v["id"]:v for v in row} for row in result["rows"]]
 
+    def test_bound_dxf_evidence(self):
+        a,b = self.report([((5,5),"units=3")], roads=[[(0,-10),(20,-10),(20,0),(0,0)]],
+                          roads_complete="true", rule_matrix="2")
+        self.assertNotEqual(a["RYD-1010"]["boundary_handle"], b["RYD-1010"]["boundary_handle"])
+        for i,row in enumerate((a,b)):
+            self.assertEqual({x["feature_index"] for x in row.values()}, {i})
+            self.assertEqual(len({x["boundary_handle"] for x in row.values()}), 1)
+        self.assertEqual(b["RYD-1010"]["deviation"], -200)
+        self.assertEqual(b["RYD-1010"]["evidence_kind"], "boundary")
+        self.assertEqual(a["RYD-1011"]["evidence_kind"], "road_contact")
+        self.assertEqual(a["RYD-1012"]["evidence_kind"], "declaration")
+        self.assertNotIn(a["RYD-1012"]["boundary_handle"], a["RYD-1012"]["handles"])
+        self.assertNotIn("deviation", a["RYD-1010"])
+        self.assertNotIn("evidence_kind", b["RYD-1012"])
+
     def test_no_inferred_approval(self):
         a,b=self.report()
         self.assertEqual(a["RYD-1010"]["state"],"pass")
@@ -211,3 +226,74 @@ class InnerTests(unittest.TestCase):
     def test_uncertain_vertex(self):
         row=self.check([(0,0),(10,0.001),(20,0),(20,20),(0,20),(0,0)],[self.box],1)
         self.assertEqual([row[i] for i in (941,942,943)],["verify"]*3)
+
+
+class BindingTests(unittest.TestCase):
+    def setUp(self):
+        self.review = dict(rule={"id":"RYD-1010"}, kind="parcel", unit_hint=1,
+                           parcel_confirmed=True, rings=[
+                               [(x,0),(x+20,0),(x+20,20),(x,20),(x,0)]
+                               for x in (0,30)])
+        self.parcels = [dict(feature_index=i, area_m2=400) for i in range(2)]
+
+    def run_checks(self):
+        return evaluate(dict(results=self.parcels, relationships={"complete":True}),
+                        self.review, None, 1, expanded=True)
+
+    def assert_unbound(self):
+        report = self.run_checks()
+        self.assertEqual(report["summary"]["decided"], 0)
+        self.assertTrue(all(x["state"] == "incomplete" and x["value"] is None
+                            and x["reason"] == "feature_alignment" and "feature_index" not in x
+                            for row in report["rows"] for x in row))
+
+    def test_reordered_rows(self):
+        self.parcels.reverse()
+        self.assert_unbound()
+
+    def test_missing_ring(self):
+        self.review["rings"].pop()
+        self.assert_unbound()
+
+    def test_reordered_road_measurements(self):
+        self.review["context"] = dict(status="checked", rows=[dict(feature_index=i) for i in (1,0)])
+        self.assert_unbound()
+
+    def test_missing_and_boolean_indexes(self):
+        self.parcels[0]["feature_index"] = False
+        self.assert_unbound()
+        for p in self.parcels:
+            del p["feature_index"]
+        self.assert_unbound()
+
+    def test_duplicate_handles(self):
+        for p, handle in zip(self.parcels, ("00ab","AB")):
+            p["dxf_handle"] = handle
+        report = self.run_checks()
+        self.assertTrue(all(x["state"] == "verify" and x["reason"] == "boundary_identity"
+                            and "boundary_handle" not in x for row in report["rows"] for x in row))
+
+    def test_invalid_handle_does_not_block_neighbor(self):
+        for bad in ("0",None,"?", "A"*17):
+            self.parcels[0]["dxf_handle"] = bad
+            first, second = self.run_checks()["rows"]
+            self.assertTrue(all(x["state"] == "verify" for x in first))
+            self.assertTrue(any(x["state"] == "pass" for x in second))
+            self.assertTrue(all("boundary_handle" not in x for x in second))
+
+    def test_signed_interval_distance(self):
+        from parcel_engine import deviation
+        self.assertEqual([deviation(CATALOG["RYD-1011"], v) for v in (18,20,65,68)], [-2,0,0,3])
+
+    def test_all_profiles(self):
+        profiles = {r["profile"] for r in CATALOG.values()} - {"common"}
+        seen = set()
+        for profile in profiles:
+            self.review["rule"]["id"] = profile
+            result = self.run_checks()
+            seen.update(result["rules"])
+            for i,row in enumerate(result["rows"]):
+                self.assertTrue(all(x["feature_index"] == i for x in row))
+                self.assertEqual({x["id"] for x in row},
+                                 {k for k,r in CATALOG.items() if r["profile"] in ("common",profile)})
+        self.assertEqual(seen,set(CATALOG))

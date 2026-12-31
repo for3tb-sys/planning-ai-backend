@@ -120,9 +120,10 @@ def spatial_context(doc, names, scale, features, analysis, review):
         streets=unary_union(grouped[roads]) if roads else None
         road_boundary=streets.boundary if roads else None
         results=[]
-        for ring in review["rings"]:
+        for index, ring in enumerate(review["rings"]):
             p=Polygon(ring)
             results.append({
+                "feature_index": index,
                 **(street_edges(ring,road_boundary) if roads else {}),
                 "outside":p.difference(boundary).area if site else None,
                 "road_overlap":p.intersection(streets).area if roads else None,

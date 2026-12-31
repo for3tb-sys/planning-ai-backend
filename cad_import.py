@@ -85,7 +85,10 @@ def extract_dxf(path, layer, scale, names=None, verify_units=True, review=None):
             ring.append(ring[0])
         if len(features) >= 2000:
             raise HTTPException(422,"More than 2000 supported parcels")
-        features.append({"type":"Feature","geometry":{"type":"Polygon","coordinates":[ring]}})
+        feature = {"type":"Feature","geometry":{"type":"Polygon","coordinates":[ring]}}
+        if verify_units and getattr(review, "references", False):
+            feature["dxf_handle"] = entity.dxf.handle
+        features.append(feature)
     return features, skipped
 
 @router.post("/import-cad")
@@ -179,6 +182,9 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
             if rule:
                 review_data=extra["review"]
                 # A missing road contact must not erase independent area evidence.
+                if suffix == ".dxf":
+                    for row, feature in zip(original_rows, features, strict=True):
+                        row["dxf_handle"] = feature.get("dxf_handle")
                 original={**result, "results":original_rows}
                 review_data["checks"]=evaluate(original,review_data,getattr(review,"doc",None),
                                                meters_per_unit,bool(refs[1] and roads_complete),
