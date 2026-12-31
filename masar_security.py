@@ -21,4 +21,7 @@ async def protect_api(request, call_next):
         provided = request.headers.get("Authorization", "")
         if not secrets.compare_digest(provided.encode(), ("Bearer " + token).encode()):
             return JSONResponse({"detail": "Access denied"}, status_code=401)
-    return await call_next(request)
+    response = await call_next(request)
+    if request.method=="POST":
+        response.headers["Cache-Control"]="private, no-store"
+    return response

@@ -1,4 +1,5 @@
 import os
+from datetime import date
 import shutil
 from masar_security import allowed_origins, protect_api
 from typing import Any, Dict, List
@@ -6,7 +7,7 @@ from typing import Any, Dict, List
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
@@ -33,7 +34,7 @@ app.add_middleware(
 
 
 class AskRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=4000)
 
 
 @app.get("/")
@@ -48,66 +49,92 @@ def home():
     }
 
 
-def extract_output_text(response: Any) -> str:
-    """يحاول استخراج النص النهائي من استجابة Responses API."""
-    text = getattr(response, "output_text", None)
-    if text:
-        return text
-
-    data = response.model_dump() if hasattr(response, "model_dump") else response
-    chunks: List[str] = []
-
-    for item in data.get("output", []):
-        for content in item.get("content", []):
-            if content.get("type") in ("output_text", "text"):
-                if content.get("text"):
-                    chunks.append(content["text"])
-
-    return "\n".join(chunks).strip()
+def _records(value):
+    return [row for row in value if isinstance(row,dict)] if isinstance(value,list) else []
 
 
-def extract_file_search_sources(response: Any) -> List[Dict[str, str]]:
-    """
-    يستخرج نتائج file_search إن وجدت.
-    ملاحظة: OpenAI Vector Store لا يضمن إرجاع رقم الصفحة الأصلي دائماً.
-    الأفضل لإظهار رقم الصفحة بدقة أن تكون ملفاتك مفهرسة مع page markers قبل رفعها.
-    """
-    data = response.model_dump() if hasattr(response, "model_dump") else response
-    sources: List[Dict[str, str]] = []
+def _text(value):
+    return value.strip() if isinstance(value,str) else ""
 
-    for item in data.get("output", []):
-        if item.get("type") == "file_search_call":
-            for result in item.get("results", []) or []:
-                content_text = ""
-                for c in result.get("content", []) or []:
-                    if isinstance(c, dict) and c.get("text"):
-                        content_text += c.get("text", "")[:700]
 
-                filename = (
-                    result.get("filename")
-                    or result.get("file_name")
-                    or result.get("title")
-                    or result.get("file_id")
-                    or "مصدر من قاعدة الأدلة"
-                )
+def _location(hit):
+    metadata = hit.get("attributes")
+    if not isinstance(metadata,dict):
+        metadata = {}
+    page = metadata.get("page_number")
+    if type(page) is not int or page < 1:
+        page = "غير متاح مباشرة"
+    issued = _text(metadata.get("issue_date"))
+    try:
+        if date.fromisoformat(issued).isoformat() != issued:
+            raise ValueError
+    except ValueError:
+        issued = "غير مذكور"
+    return str(page), issued
 
-                sources.append({
-                    "guide_name": filename,
-                    "issue_date": "غير مذكور",
-                    "page": "غير متاح مباشرة",
-                    "excerpt": content_text or "تم استخدام هذا المصدر في البحث، ولم يظهر مقتطف نصي واضح."
-                })
 
-    # إزالة التكرار حسب الاسم والمقتطف
-    unique = []
+def _evidence(data):
+    """Keep provider identifiers internal, including for same-named documents."""
     seen = set()
-    for src in sources:
-        key = (src["guide_name"], src["excerpt"][:120])
-        if key not in seen:
-            seen.add(key)
-            unique.append(src)
+    for call in _records(data.get("output")):
+        if call.get("type") != "file_search_call" or call.get("status") != "completed":
+            continue
+        for hit in _records(call.get("results")):
+            key = _text(hit.get("file_id"))
+            excerpt = _text(hit.get("text")) or "\n".join(
+                _text(c.get("text")) for c in _records(hit.get("content")) if _text(c.get("text")))
+            if not key or not excerpt:
+                continue
+            page, issued = _location(hit)
+            identifier = (key, page, issued, excerpt)
+            if identifier in seen:
+                continue
+            seen.add(identifier)
+            name = next((_text(hit.get(k)) for k in ("filename","file_name","title")
+                         if _text(hit.get(k))),"مصدر من قاعدة الأدلة")
+            yield key, {"guide_name":name[:255],"page":page,"issue_date":issued,"excerpt":excerpt[:700]}
 
-    return unique[:5]
+
+def extract_file_search_sources(response: Any) -> List[Dict[str,str]]:
+    data = response.model_dump() if hasattr(response,"model_dump") else response
+    return [source for _,source in _evidence(data)][:5]
+
+
+def checked_answer(response):
+    data = response.model_dump() if hasattr(response,"model_dump") else response
+    def unavailable(status):
+        return {"answer":"لا توجد معلومة كافية في الأدلة المتاحة.",
+                "sources":[],"evidence_status":status}
+    if not isinstance(data,dict) or data.get("status")!="completed":
+        return unavailable("incomplete")
+    output = _records(data.get("output"))
+    if any(item.get("type")=="file_search_call" and item.get("status")!="completed" for item in output):
+        return unavailable("incomplete")
+    pairs = list(_evidence(data))
+    if not pairs:
+        return unavailable("insufficient")
+    messages = [item for item in output if item.get("type")=="message" and item.get("role")=="assistant"]
+    chunks, refs = [], set()
+    for message in messages:
+        if message.get("status","completed")!="completed":
+            return unavailable("incomplete")
+        for part in _records(message.get("content")):
+            if part.get("type")!="output_text" or not _text(part.get("text")):
+                continue
+            citations = {_text(a.get("file_id")) for a in _records(part.get("annotations"))
+                         if a.get("type")=="file_citation"}
+            if not citations or "" in citations:
+                return unavailable("unverified")
+            refs.update(citations)
+            chunks.append(_text(part["text"]))
+    if not chunks:
+        return unavailable("incomplete")
+    selected = [(k,s) for k,s in pairs if k in refs][:5]
+    if refs != {k for k,_ in selected}:
+        return unavailable("unverified")
+    # Matching confirms document identity only, not entailment or legal applicability.
+    return {"answer":"\n".join(chunks),"sources":[s for _,s in selected],
+            "evidence_status":"citation_matched"}
 
 
 @app.post("/ask")
@@ -157,6 +184,8 @@ def ask(request: AskRequest):
     try:
         response = client.responses.create(
             model=OPENAI_MODEL,
+            store=False,
+            tool_choice="required",
             input=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_input},
@@ -169,13 +198,7 @@ def ask(request: AskRequest):
             include=["file_search_call.results"],
         )
 
-        answer = extract_output_text(response)
-        sources = extract_file_search_sources(response)
-
-        return {
-            "answer": answer or "لم يتم العثور على إجابة واضحة في الأدلة المتاحة.",
-            "sources": sources
-        }
+        return checked_answer(response)
 
     except Exception as e:
         raise HTTPException(
