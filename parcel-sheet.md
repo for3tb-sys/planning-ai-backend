@@ -1,0 +1,9 @@
+# Optional parcel declarations
+
+On POST /smart-plan/import-cad, keep the selected profile, its required scope confirmations, drawing, layer, scale and rule matrix consistent. Add export_sheet=true to the existing multipart request. Save review.parcel_sheet as UTF-8 CSV. The template is blank even if the original drawing contains declarations. Only eligible rows are exported. If a layer or unit is unconfirmed, the export is rejected.
+
+Submit the CSV **text** in the parcel_sheet form field along with the original drawing. Empty cells provide no evidence. Rows may be reordered or omitted. Use comma delimiters and preserve the exact headers. There is a 750,000-character limit. Do not edit feature_index (zero-based), parcel_key, boundary_handle or area_m2. H- prefixes DXF handles. The m2: value is for display, not an input. DWG may have no handle. Keys bind the file bytes, selected layer, profile, feature index, handle and scaled coordinates. A key prevents accidental misbinding but does not authenticate the submitter. Treat the sheet as confidential.
+
+Use only the fields present in the export. Counts are nonnegative integers, and units must be positive. Use 1 for yes and 0 for no for collector_direct, junction_direct, subdivision and partition. Use entrances, rear_sides and units for counts. Where offered, unit_areas contains comma-separated individual square metre allocations inside a quoted CSV cell. Do not substitute average areas. All entries are declarations and do not override geometry. Conflicts with MASAR_FACTS go to review. A sheet value is labelled sheet or cad_and_sheet in declaration_source. Missing scope, evidence conflicts and geometry gates still apply.
+
+An invalid row rejects the entire sheet with HTTP 422. Re-export after changing the drawing or scope. No template, declarations or private test files are stored by this feature.
