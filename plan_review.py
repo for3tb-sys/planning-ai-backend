@@ -7,9 +7,22 @@ from fastapi import HTTPException
 RULES = json.loads(Path(__file__).with_name("area_rules.json").read_text(encoding="utf8"))
 
 
-def resolve_rule(code, confirmed, minimum, reference):
-    if not code:
+def resolve_rule(code, confirmed, minimum, reference, *, per_unit=False):
+    if not code and not per_unit:
         return None
+    if per_unit and code not in ("RYD-1016", "RYD-1022"):
+        raise HTTPException(422, {"code": "scope_or_rule_conflict"})
+    if per_unit:
+        from parcel_engine import CATALOG
+        if code not in CATALOG:
+            raise HTTPException(422, {"code": "unit_profile_unavailable"})
+        item = CATALOG[code]
+        if not confirmed or reference != code or minimum != item["target"]:
+            raise HTTPException(422, {"code": "scope_or_rule_conflict"})
+        return dict(id=code, edition="1.0", year=2026, route="MP", section=item["section"],
+                    source=item["source"], page=item["page"], per_unit=True,
+                    minimum_per_unit_m2=minimum,
+                    label="T4 الفلل المتلاصقة (تاون هاوس)" if code=="RYD-1016" else "T4 الوحدات المفروزة")
     rule = RULES.get(code)
     if (not confirmed or not rule or rule["review"] or rule["maximum"] is not None
             or rule["minimum"] != minimum or reference != code):

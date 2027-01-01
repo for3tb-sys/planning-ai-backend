@@ -100,8 +100,9 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                      review_v2: bool = Form(False), profile: str = Form("",max_length=32),
                      scope_confirmed: bool = Form(False), parcel_confirmed: bool = Form(False),
                      site_layer: str = Form("",max_length=255), road_layer: str = Form("",max_length=255),
-                     roads_complete: bool = Form(False), rule_matrix: str = Form("1",max_length=8)):
-    rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference)
+                     roads_complete: bool = Form(False), per_unit: bool = Form(False),
+                     rule_matrix: str = Form("1",max_length=8)):
+    rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference,per_unit=per_unit)
     review_v2=review_v2 or bool(rule)
     kind=layer_kind(parcel_layer)
     if not parcel_layer.strip() or not rule_reference.strip():
@@ -189,6 +190,16 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                 review_data["checks"]=evaluate(original,review_data,getattr(review,"doc",None),
                                                meters_per_unit,bool(refs[1] and roads_complete),
                                                rule_matrix=="2")
+                if rule.get("per_unit"):
+                    # The legacy summary compares whole parcels. Never expose that verdict
+                    # for a per-unit limit, even when the allocation check passes.
+                    result["scope"] = "Parcel measurements only. See review.checks for unit decisions."
+                    result.pop("min_area_m2", None)
+                    for row in result["results"]:
+                        row.pop("deficit_m2", None)
+                        if row["status"] != "needs_review":
+                            row.update(status="needs_review", reason="per_unit_scope")
+                    result["counts"] = {"pass": 0, "fail": 0, "needs_review": len(original_rows)}
         return {**extra,"reader":reader,"geometry_review":diagnostics,"selected_layer":parcel_layer,"skipped_polylines":skipped,
                 "coverage":"Closed straight model-space polylines only; LINE diagnostics separate; user-confirmed units; no block expansion or arc approximation",
                 "analysis":result}

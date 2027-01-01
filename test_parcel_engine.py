@@ -5,7 +5,7 @@ from parcel_engine import CATALOG, compare, angles, parse_label, summarize, eval
 
 class RuleTests(unittest.TestCase):
     def test_targets(self):
-        self.assertEqual(len(CATALOG),46)
+        self.assertEqual(len(CATALOG), 56 if "RYD-1016" in CATALOG else 46)
         for code,r in CATALOG.items():
             with self.subTest(code=code):
                 t=r["target"]
@@ -18,7 +18,8 @@ class RuleTests(unittest.TestCase):
                 for v in [True,math.inf,-1,float("nan"),"10"]:
                     self.assertEqual(compare(r,v),"verify")
                 if r["op"]=="BETWEEN":
-                    self.assertEqual([compare(r,v) for v in (19,20,65,66)],["fail","pass","pass","fail"])
+                    low, high = t
+                    self.assertEqual([compare(r,v) for v in (low-1,low,high,high+1)],["fail","pass","pass","fail"])
                 else:
                     self.assertEqual(compare(r,t),"verify" if "CF-25" in r["cases"] else "pass")
                     self.assertEqual(compare(r,t-1),"pass" if r["op"]=="<=" else "fail")
@@ -297,3 +298,80 @@ class BindingTests(unittest.TestCase):
                 self.assertEqual({x["id"] for x in row},
                                  {k for k,r in CATALOG.items() if r["profile"] in ("common",profile)})
         self.assertEqual(seen,set(CATALOG))
+
+class UnitCatalogTests(unittest.TestCase):
+    def test_incomplete_private_source(self):
+        import tempfile
+        from pathlib import Path
+        from parcel_engine import unit_rules
+        self.assertEqual(unit_rules(None), {})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.json"
+            path.write_text('{"tables":{"rules":[]}}')
+            with self.assertRaises(ValueError):
+                unit_rules(path)
+
+    def test_unavailable_profile(self):
+        from unittest.mock import patch
+        from plan_review import resolve_rule, HTTPException
+        with patch.dict(CATALOG, {}, clear=True), self.assertRaises(HTTPException) as ctx:
+            resolve_rule("RYD-1016", True, 1, "RYD-1016", per_unit=True)
+        self.assertEqual(ctx.exception.detail["code"], "unit_profile_unavailable")
+
+
+class UnitProfileTests(unittest.TestCase):
+    def setUp(self):
+        import test_api
+        # Local CI exercises the same paths without requiring the private registry.
+        if "RYD-1016" not in CATALOG:
+            from unittest.mock import patch
+            fixture = {}
+            for start, limit in ((1016, 130), (1022, 100)):
+                for i, (key, op, target) in enumerate((
+                        ("unit_areas", ">=", limit), ("plot_width", "BETWEEN", [10, 30]),
+                        ("units", "<=", 5), ("subdivision", "PROHIBITED", False),
+                        ("partition", "PROHIBITED", False)), start):
+                    fixture[f"RYD-{i}"] = dict(profile=f"RYD-{start}", key=key, op=op,
+                        target=target, cases=[], page=1, section="fixture", source="fixture", unit=None)
+            mock = patch.dict(CATALOG, fixture)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.api = test_api.ApiTests()
+        self.api.setUp()
+        self.addCleanup(self.api.doCleanups)
+        self.api.data.update(per_unit="true", profile="RYD-1016", rule_reference="RYD-1016", min_area_m2="130",
+                             scope_confirmed="true", parcel_confirmed="true", rule_matrix="2")
+
+    report = EngineTests.report
+
+    def test_no_whole_parcel_decision(self):
+        data = self.api.post().json()
+        self.assertEqual(data["analysis"]["counts"], {"pass":0,"fail":0,"needs_review":2})
+        for row in data["analysis"]["results"]:
+            self.assertNotIn("deficit_m2", row)
+        self.assertEqual(self.report()[0]["RYD-1016"]["state"], "missing")
+        self.api.data["min_area_m2"] = "100"
+        self.assertEqual(self.api.post().status_code, 422)
+
+    def test_lowest_allocation_not_mean(self):
+        row, other = self.report([((2,2),"units=3;unit_areas=140,١٢٩٫٥,130.5;partition=0;subdivision=1")])
+        self.assertEqual(row["RYD-1016"]["deviation"], -0.5)
+        self.assertEqual(row["RYD-1016"]["state"], "fail")
+        self.assertTrue(row["RYD-1016"]["handles"])
+        self.assertEqual(other["RYD-1016"]["state"], "missing")
+        self.assertEqual([row[f"RYD-{i}"]["state"] for i in range(1017,1021)],
+                         ["missing","pass","fail","pass"])
+
+    def test_allocation_conflicts(self):
+        for label in ("units=2;unit_areas=130,130,140","units=3;unit_areas=130,130,141",
+                      "units=3;unit_areas=0,200,200","units=3;unit_areas=nan"):
+            self.assertEqual(self.report([((2,2),label)])[0]["RYD-1016"]["state"],"verify")
+        self.assertEqual(self.report([((2,2),"units=3")])[0]["RYD-1016"]["state"],"missing")
+        self.assertEqual(self.report([((2,2),"units=3;unit_areas=130,130,140")])[0]["RYD-1016"]["state"],"pass")
+
+    def test_separated_units_with_street(self):
+        row = self.report([((2,2),"units=4;unit_areas=100,100,100,100;partition=1;subdivision=0")],
+                          roads=[[(0,0),(20,0),(20,-5),(0,-5)]], roads_complete="true",
+                          profile="RYD-1022",rule_reference="RYD-1022",min_area_m2="100")[0]
+        self.assertEqual([row[f"RYD-{i}"]["state"] for i in range(1022,1027)],
+                         ["pass","pass","pass","pass","fail"])
