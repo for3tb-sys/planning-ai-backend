@@ -10,6 +10,17 @@ RULES = json.loads(Path(__file__).with_name("area_rules.json").read_text(encodin
 def resolve_rule(code, confirmed, minimum, reference):
     if not code:
         return None
+    if code in ("RYD-1016", "RYD-1022"):
+        from parcel_engine import CATALOG
+        if code not in CATALOG:
+            raise HTTPException(422, {"code": "unit_profile_unavailable"})
+        item = CATALOG[code]
+        if not confirmed or reference != code or minimum != item["target"]:
+            raise HTTPException(422, {"code": "scope_or_rule_conflict"})
+        return dict(id=code, edition="1.0", year=2026, route="MP", section=item["section"],
+                    source=item["source"], page=item["page"], per_unit=True,
+                    minimum_per_unit_m2=minimum,
+                    label="T4 الفلل المتلاصقة (تاون هاوس)" if code=="RYD-1016" else "T4 الوحدات المفروزة")
     rule = RULES.get(code)
     if (not confirmed or not rule or rule["review"] or rule["maximum"] is not None
             or rule["minimum"] != minimum or reference != code):

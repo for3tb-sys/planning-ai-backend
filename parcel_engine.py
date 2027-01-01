@@ -1,4 +1,6 @@
 """MP parcel screening; every rule occurrence retains scope, evidence and disposition."""
+import hashlib
+import os
 import json
 import math
 import re
@@ -6,8 +8,34 @@ from collections import Counter
 from pathlib import Path
 
 CATALOG = json.loads(Path(__file__).with_name("parcel_rules.json").read_text(encoding="utf-8"))
-DECLARED = {"rear_sides", "units", "entrances", "collector_direct", "junction_direct", "partition", "subdivision"}
-FLAGS = DECLARED - {"rear_sides", "units", "entrances"}
+
+def unit_rules(path):
+    """Project ten pinned MP checks from a privately mounted Riyadh_Rules.json."""
+    if not path:
+        return {}
+    records = json.loads(Path(path).read_text(encoding="utf-8"))["tables"]["rules"]
+    result, selected = {}, []
+    for start in (1016, 1022):
+        keys = ("unit_areas", "plot_width", "units", "subdivision", "partition")
+        for n, key in enumerate(keys, start):
+            code = f"RYD-{n:04d}"
+            rule, = (r for r in records if r["rule_id"] == code)
+            selected.append(rule)
+            if (rule["binding"] is not True or rule["route"] != "MP" or rule["exceptions"]
+                    or rule["min_inclusive"] is False or rule["max_inclusive"] is False):
+                raise ValueError("Review unit rule scope")
+            result[code] = dict(profile=f"RYD-{start}", key=key, op=rule["operator"],
+                                target=rule["value"], unit=rule["unit"], page=rule["page_pdf"],
+                                section=rule["section"], source=rule["source_id"], cases=rule["case_ids"])
+    if hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest() != (
+            "66871898d18d7fe7021dee62619c14741bc3fe0f1d9399dcc2c936b007da2ee7"):
+        raise ValueError("Review changed unit rules before enabling")
+    return result
+
+
+CATALOG.update(unit_rules(os.getenv("MASAR_RIYADH_RULES")))
+DECLARED = {"rear_sides", "units", "entrances", "collector_direct", "junction_direct", "partition", "subdivision", "unit_areas"}
+FLAGS = DECLARED - {"rear_sides", "units", "entrances", "unit_areas"}
 STATES = ("pass", "fail", "missing", "verify", "incomplete", "excluded")
 
 
@@ -16,13 +44,23 @@ def parse_label(text):
     facts = {}
     if len(text) > 200:
         raise ValueError("label limit")
-    # R2000 stores Arabic digits as DXF Unicode escapes. Decode digits
+    # R2000 stores Arabic digits as DXF Unicode escapes. Decode digits and the Arabic decimal separator
     # only, never escaped delimiters, markup or arbitrary field names.
-    text = re.sub(r"\\U\+(066[0-9]|06[Ff][0-9]|003[0-9])",
+    text = re.sub(r"\\U\+(066[0-9Bb]|06[Ff][0-9]|003[0-9])",
                   lambda m: chr(int(m[1], 16)), text)
     for field in text.split(";"):
         key, sep, value = field.partition("=")
         key, value = key.strip().lower(), value.strip()
+        # Explicit land allocations in square metres, never inferred from an average.
+        if key == "unit_areas" and key not in facts and sep:
+            parts = value.split(",")
+            if not all(re.fullmatch(r"[0-9٠-٩۰-۹]{1,9}(?:[.٫][0-9٠-٩۰-۹]{1,6})?", x) for x in parts):
+                raise ValueError("invalid allocation")
+            areas = tuple(sorted(float(x.replace("٫", ".")) for x in parts))
+            if not areas[0]:
+                raise ValueError("zero allocation")
+            facts[key] = areas
+            continue
         if not sep or key not in DECLARED or key in facts or not re.fullmatch(r"[0-9٠-٩۰-۹]{1,5}", value):
             raise ValueError("invalid label")
         n = int(value)
@@ -312,6 +350,17 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
                     hold[key] = "ambiguous"
                 if "entrances" in ambiguous[i]:
                     hold.update(collector_direct="ambiguous", junction_direct="ambiguous")
+            allocations = evidence.pop("unit_areas", None)
+            if "units" in hold:
+                hold["unit_areas"] = "ambiguous"
+            elif allocations and "units" in evidence and profile in ("RYD-1016", "RYD-1022"):
+                if len(allocations) != evidence["units"]:
+                    hold.update(units="unit_count_conflict", unit_areas="unit_count_conflict")
+                elif not evidence.get("plot_area") or not math.isclose(
+                        math.fsum(allocations), evidence["plot_area"], rel_tol=0, abs_tol=1e-6):
+                    hold["unit_areas"] = "allocation_mismatch"
+                else:
+                    evidence["unit_areas"] = min(allocations)
             if evidence.get("entrances")==0 and (evidence.get("collector_direct") or evidence.get("junction_direct")):
                 hold.update({key:"ambiguous" for key in ("entrances","collector_direct","junction_direct")})
             if context.get("status")=="checked":
