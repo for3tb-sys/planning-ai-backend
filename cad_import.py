@@ -1,4 +1,5 @@
-from parcel_engine import evaluate
+import csv
+from parcel_engine import evaluate, parcel_declarations
 from plan_review import spatial_context, gate_context, layer_kind, resolve_rule, finish_review
 from dwg_objects import METERS, read_original_units
 from site_review import apply_site_review
@@ -103,9 +104,13 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                      roads_complete: bool = Form(False), per_unit: bool = Form(False),
                      max_area_m2: float | None = Form(None, gt=0, le=1e9),
                      range_confirmed: bool = Form(False),
+                     export_sheet: bool = Form(False),
+                     parcel_sheet: str = Form("",max_length=750000),
                      rule_matrix: str = Form("1",max_length=8)):
     rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference,per_unit=per_unit,
                       maximum=max_area_m2,range_confirmed=range_confirmed)
+    if (export_sheet or parcel_sheet) and not rule:
+        raise HTTPException(422, {"code":"sheet_requires_profile"})
     review_v2=review_v2 or bool(rule)
     kind=layer_kind(parcel_layer)
     if not parcel_layer.strip() or not rule_reference.strip():
@@ -190,9 +195,18 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                     for row, feature in zip(original_rows, features, strict=True):
                         row["dxf_handle"] = feature.get("dxf_handle")
                 original={**result, "results":original_rows}
+                external = {}
+                if export_sheet or parcel_sheet:
+                    try:
+                        template, external = parcel_declarations(
+                            data, parcel_layer, review_data, original, parcel_sheet, rule_matrix=="2")
+                    except (ValueError,csv.Error):
+                        raise HTTPException(422, {"code":"invalid_parcel_sheet_or_scope"}) from None
+                    if export_sheet:
+                        review_data["parcel_sheet"] = template
                 review_data["checks"]=evaluate(original,review_data,getattr(review,"doc",None),
                                                meters_per_unit,bool(refs[1] and roads_complete),
-                                               rule_matrix=="2")
+                                               rule_matrix=="2",external=external)
                 if rule.get("range_confirmed"):
                     # Preserve geometry gates and never show a minimum-only pass above the cap.
                     result["max_area_m2"] = rule["maximum"]
