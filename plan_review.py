@@ -114,6 +114,7 @@ def spatial_context(doc, names, scale, features, analysis, review):
             if e.dxf.layer not in grouped or e.dxftype() in ("TEXT","MTEXT","DIMENSION"):
                 continue
             if (e.dxftype()!="LWPOLYLINE" or e.has_arc or not e.closed or e.dxf.get("invisible",0)
+                    or e.dxf.elevation != 0 or e.has_width
                     or not e.dxf.extrusion.isclose((0,0,1)) or len(e)>500 or len(e)<3):
                 return {"status":"incomplete"}
             budget-=len(e)

@@ -174,7 +174,9 @@ def street_edges(ring, boundary):
             partial = True
         else:
             lengths.append(edge.length)
-    return {"full_edges":len(lengths), "partial_edge":partial,
+    different = bool(lengths) and not math.isclose(
+        max(lengths), min(lengths), rel_tol=1e-10, abs_tol=1e-9)
+    return {"different_frontages":different, "full_edges":len(lengths), "partial_edge":partial,
             "shortest_edge":min(lengths) if lengths and not partial else None}
 
 
@@ -213,6 +215,33 @@ def summarize(rows):
     return {"counts":{k:counts[k] for k in STATES}, "applicable":total, "decided":decided,
             "compliance":round(100*counts["pass"]/decided,2) if decided else None,
             "coverage":round(100*decided/total,2) if total else None}
+
+
+def evidence_gaps(rows, rules, unit_hint):
+    """Group missing inputs once per feature. Keep the response bounded."""
+    gaps = {}
+    for row in rows:
+        missing = set()
+        for item in row:
+            if item["state"] != "missing":
+                continue
+            if item["reason"] == "scope":
+                missing.add("scope" if unit_hint else "drawing_units")
+                continue
+            key = rules[item["id"]]["key"]
+            if item["reason"] == "unit_count_required":
+                key = "units"
+            if key in ("plot_width", "road_edges"):
+                key = "road_contact"
+            elif key in ("inner_many", "inner_triangle"):
+                key = "inner_outline"
+            missing.add(key)
+        for key in sorted(missing):
+            entry = gaps.setdefault(key, {"count":0, "sample_features":[]})
+            entry["count"] += 1
+            if len(entry["sample_features"]) < 10:
+                entry["sample_features"].append(row[0]["feature_index"])
+    return gaps
 
 
 EXTRA = {"rear_sides", "inner_many", "inner_triangle"}
@@ -372,6 +401,8 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
                         evidence["road_edges"]=c["full_edges"]
                     if c["partial_edge"]:
                         hold.update(road_edges="partial",plot_width="partial")
+                    elif c.get("different_frontages"):
+                        hold["plot_width"] = "frontage_selection"
                     elif evidence["rectangle"] and roads_complete:
                         evidence["plot_width"]=c["shortest_edge"]
                     elif not evidence["rectangle"]:
@@ -389,12 +420,12 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
                         if not applies:
                             exclude[k] = "sides"
                         elif i in inner:
-                            valid, handle = inner[i]
+                            valid, inner_handle = inner[i]
                             if valid is None:
                                 hold[k] = "inner_conflict"
                             else:
                                 evidence[k] = valid
-                                sources[i,k] = [handle]
+                                sources[i,k] = [inner_handle]
             if evidence["uncertain_turn"]:
                 hold.update({k:"uncertain_turn" for k in
                              ("rectangle","angle_min","angle_max","road_edges","plot_width")})
@@ -415,6 +446,8 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
             elif key in ("angle_min","angle_max") and evidence["rectangle"]:
                 state,reason="excluded","regular"
                 value=None
+            elif key == "unit_areas" and allocations and "units" not in evidence:
+                state, reason = "missing", "unit_count_required"
             elif key=="plot_area" and value is None:
                 state,reason="verify","geometry"
             else:
@@ -434,5 +467,7 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
                 item["handles"] = sources[i, key]
             row.append(item)
         rows.append(row)
-    return {"version":2 if expanded else 1,"profile":profile,"rules":rules,"rows":rows,
+    by_rule = {code: summarize([column]) for code, column in zip(rules, zip(*rows))}
+    return {"by_rule":by_rule, "evidence_gaps":evidence_gaps(rows, rules, review.get("unit_hint")),
+            "version":2 if expanded else 1,"profile":profile,"rules":rules,"rows":rows,
             "summary":summarize(rows),"roads_complete":roads_complete}
