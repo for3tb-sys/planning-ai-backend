@@ -9,11 +9,24 @@ from pathlib import Path
 
 CATALOG = json.loads(Path(__file__).with_name("parcel_rules.json").read_text(encoding="utf-8"))
 
-def unit_rules(path):
+def unit_rules(path, packed=None):
     """Project pinned MP checks from a privately mounted Riyadh_Rules.json."""
-    if not path:
+    if path and packed:
+        raise ValueError("Configure a single private registry")
+    if packed:
+        import base64
+        import zlib
+        decoder = zlib.decompressobj()
+        raw = decoder.decompress(base64.b64decode(packed, validate=True), 131072)
+        if not decoder.eof or decoder.unused_data:
+            raise ValueError("Invalid private registry")
+        records = json.loads(raw)
+        if not isinstance(records, list) or len(records) != 18:
+            raise ValueError("Expected 18 pinned records")
+    elif path:
+        records = json.loads(Path(path).read_text(encoding="utf-8"))["tables"]["rules"]
+    else:
         return {}
-    records = json.loads(Path(path).read_text(encoding="utf-8"))["tables"]["rules"]
     result, selected = {}, []
     for start in (1016, 1022):
         keys = ("unit_areas", "plot_width", "units", "subdivision", "partition")
@@ -33,7 +46,7 @@ def unit_rules(path):
     # Keep the original T4-only registry usable. Never enable partial ranges.
     wanted = {f"RYD-{i:04}" for start in (980,985) for i in range(start,start+4)}
     selected = sorted((r for r in records if r["rule_id"] in wanted), key=lambda r:r["rule_id"])
-    if selected:
+    if selected or packed:
         digest = hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest()
         if digest != "2987c5177874b8cc230f6e118700033f20b0d42bf5fc1cdca63bb30604d1fb8c":
             raise ValueError("Review changed area range rules before enabling")
@@ -46,7 +59,7 @@ def unit_rules(path):
     return result
 
 
-CATALOG.update(unit_rules(os.getenv("MASAR_RIYADH_RULES")))
+CATALOG.update(unit_rules(os.getenv("MASAR_RIYADH_RULES"), os.getenv("MASAR_PRIVATE_CATALOG")))
 DECLARED = {"rear_sides", "units", "entrances", "collector_direct", "junction_direct", "partition", "subdivision", "unit_areas"}
 FLAGS = DECLARED - {"rear_sides", "units", "entrances", "unit_areas"}
 STATES = ("pass", "fail", "missing", "verify", "incomplete", "excluded")

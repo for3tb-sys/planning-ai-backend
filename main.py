@@ -39,7 +39,10 @@ class AskRequest(BaseModel):
 
 @app.get("/")
 def home():
+    from parcel_engine import CATALOG
     return {
+        "parcel_rule_count": len(CATALOG),
+        "parcel_sheet_available": True,
         "status": "ok",
         "cad_converter_available": bool(shutil.which("dwg2dxf")),
         "release": os.getenv("RENDER_GIT_COMMIT", "local"),
