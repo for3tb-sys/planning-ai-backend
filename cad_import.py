@@ -101,8 +101,11 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                      scope_confirmed: bool = Form(False), parcel_confirmed: bool = Form(False),
                      site_layer: str = Form("",max_length=255), road_layer: str = Form("",max_length=255),
                      roads_complete: bool = Form(False), per_unit: bool = Form(False),
+                     max_area_m2: float | None = Form(None, gt=0, le=1e9),
+                     range_confirmed: bool = Form(False),
                      rule_matrix: str = Form("1",max_length=8)):
-    rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference,per_unit=per_unit)
+    rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference,per_unit=per_unit,
+                      maximum=max_area_m2,range_confirmed=range_confirmed)
     review_v2=review_v2 or bool(rule)
     kind=layer_kind(parcel_layer)
     if not parcel_layer.strip() or not rule_reference.strip():
@@ -190,6 +193,21 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                 review_data["checks"]=evaluate(original,review_data,getattr(review,"doc",None),
                                                meters_per_unit,bool(refs[1] and roads_complete),
                                                rule_matrix=="2")
+                if rule.get("range_confirmed"):
+                    # Preserve geometry gates and never show a minimum-only pass above the cap.
+                    result["max_area_m2"] = rule["maximum"]
+                    result["scope"] = "Preliminary parcel area range, both bounds confirmed"
+                    for row, checks in zip(result["results"],review_data["checks"]["rows"],strict=True):
+                        if row["status"] == "needs_review":
+                            continue
+                        check = next(x for x in checks if x["id"] == profile)
+                        if check["state"] not in ("pass","fail"):
+                            row.update(status="needs_review",reason=check["reason"] or "range_unresolved")
+                            row.pop("deficit_m2",None)
+                            continue
+                        row.update(status=check["state"],excess_m2=max(0,row["area_m2"]-rule["maximum"]))
+                    result["counts"] = {s:sum(r["status"]==s for r in result["results"])
+                                        for s in ("pass","fail","needs_review")}
                 if rule.get("per_unit"):
                     # The legacy summary compares whole parcels. Never expose that verdict
                     # for a per-unit limit, even when the allocation check passes.

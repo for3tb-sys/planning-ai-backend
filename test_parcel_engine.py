@@ -5,7 +5,7 @@ from parcel_engine import CATALOG, compare, angles, parse_label, summarize, eval
 
 class RuleTests(unittest.TestCase):
     def test_targets(self):
-        self.assertEqual(len(CATALOG), 56 if "RYD-1016" in CATALOG else 46)
+        self.assertEqual(len(CATALOG), 46 + 10*("RYD-1016" in CATALOG) + 8*("RYD-0980" in CATALOG))
         for code,r in CATALOG.items():
             with self.subTest(code=code):
                 t=r["target"]

@@ -7,7 +7,19 @@ from fastapi import HTTPException
 RULES = json.loads(Path(__file__).with_name("area_rules.json").read_text(encoding="utf8"))
 
 
-def resolve_rule(code, confirmed, minimum, reference, *, per_unit=False):
+def resolve_rule(code, confirmed, minimum, reference, *, per_unit=False, maximum=None, range_confirmed=False):
+    if maximum is not None or range_confirmed:
+        from parcel_engine import CATALOG
+        area = RULES.get(code)
+        item = CATALOG.get(code)
+        if (per_unit or not confirmed or not range_confirmed or reference != code
+                or code not in ("RYD-0980", "RYD-0985") or not area or not item
+                or not area["review"] or item["op"] != "BETWEEN" or "RV-33" not in item["cases"]
+                or item["target"] != [minimum, maximum] or item["source"] != area["source"]
+                or [area["minimum"], area["maximum"]] != [minimum, maximum]):
+            raise HTTPException(422, {"code":"scope_or_rule_conflict"})
+        return dict(area, id=code, edition="1.0", year=2026, section=item.get("section","3.2.8"),
+                    route="MP", range_confirmed=True, review_case="RV-33")
     if not code and not per_unit:
         return None
     if per_unit and code not in ("RYD-1016", "RYD-1022"):

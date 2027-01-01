@@ -10,7 +10,7 @@ from pathlib import Path
 CATALOG = json.loads(Path(__file__).with_name("parcel_rules.json").read_text(encoding="utf-8"))
 
 def unit_rules(path):
-    """Project ten pinned MP checks from a privately mounted Riyadh_Rules.json."""
+    """Project pinned MP checks from a privately mounted Riyadh_Rules.json."""
     if not path:
         return {}
     records = json.loads(Path(path).read_text(encoding="utf-8"))["tables"]["rules"]
@@ -30,6 +30,19 @@ def unit_rules(path):
     if hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest() != (
             "66871898d18d7fe7021dee62619c14741bc3fe0f1d9399dcc2c936b007da2ee7"):
         raise ValueError("Review changed unit rules before enabling")
+    # Keep the original T4-only registry usable. Never enable partial ranges.
+    wanted = {f"RYD-{i:04}" for start in (980,985) for i in range(start,start+4)}
+    selected = sorted((r for r in records if r["rule_id"] in wanted), key=lambda r:r["rule_id"])
+    if selected:
+        digest = hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest()
+        if digest != "2987c5177874b8cc230f6e118700033f20b0d42bf5fc1cdca63bb30604d1fb8c":
+            raise ValueError("Review changed area range rules before enabling")
+        for index, rule in enumerate(selected):
+            key = ("plot_area","plot_width","subdivision","partition")[index % 4]
+            result[rule["rule_id"]] = dict(profile=selected[index-index%4]["rule_id"],
+                key=key, op=rule["operator"], target=rule["value"], unit=rule["unit"],
+                page=rule["page_pdf"], section=rule["section"], source=rule["source_id"],
+                cases=rule["case_ids"])
     return result
 
 
@@ -196,6 +209,8 @@ def compare(rule, value):
         if "CF-25" in rule["cases"] and abs(value-target)<=1e-7:
             return "verify"
         if op == "BETWEEN":
+            if "RV-33" in rule.get("cases", ()) and any(0 < abs(value-b) < 1e-7 for b in target):
+                return "verify"
             ok = target[0] <= value <= target[1]
         elif op == "=":
             ok = value == target
@@ -437,6 +452,8 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
             if block:
                 state,reason=block
                 value=None
+            elif "RV-33" in rule.get("cases", ()) and review["rule"].get("range_confirmed") is not True:
+                state,reason,value="verify","RV-33",None
             elif key in exclude:
                 state,reason,value="excluded",exclude[key],None
             elif key in hold:
@@ -454,6 +471,8 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
                 state=compare(rule,value)
                 if state=="verify" and "CF-25" in rule["cases"]:
                     reason="CF-25"
+                elif state=="verify" and "RV-33" in rule["cases"]:
+                    reason="area_precision"
             item = {"id":code,"state":state,"value":value,"reason":reason}
             if not mismatch:
                 item["feature_index"] = i
