@@ -344,7 +344,59 @@ def deviation(rule, value):
         return value - target
 
 
-def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False):
+def parcel_declarations(data, layer, review, analysis, sheet, expanded):
+    """Blank CSV template and sparse declarations tied to this drawing and scope."""
+    import csv
+    import io
+    profile = review["rule"]["id"]
+    fields = sorted({r["key"] for r in CATALOG.values()
+                     if r["profile"] in ("common",profile) and r["key"] in DECLARED
+                     and (expanded or r["key"] not in EXTRA)})
+    header = ["feature_index","parcel_key","boundary_handle","area_m2",*fields]
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(header)
+    if (not review["parcel_confirmed"] or not review["unit_hint"]
+            or review["kind"] not in ("parcel","unknown")
+            or not analysis["relationships"]["complete"]):
+        raise ValueError("invalid sheet scope")
+    base = hashlib.sha256(data).hexdigest()
+    expected = {}
+    rows = analysis["results"]
+    ids = Counter(boundary_handle(p) for p in rows)
+    for i,(p,ring) in enumerate(zip(rows,review["rings"],strict=True)):
+        handle = boundary_handle(p)
+        if (p.get("feature_index") != i or p.get("issues") or not ring or p.get("area_m2") is None
+                or ("dxf_handle" in p and (not handle or ids[handle]!=1))):
+            continue
+        binding = json.dumps([base,layer,profile,i,handle,ring],allow_nan=False)
+        key = "P-" + hashlib.sha256(binding.encode()).hexdigest()
+        identity = [key, "H-"+handle if handle else "", f"m2:{p['area_m2']:.6f}"]
+        expected[str(i)] = identity
+        writer.writerow([i,*identity,*([""]*len(fields))])
+    result = {}
+    if sheet:
+        reader = csv.reader(io.StringIO(sheet.removeprefix("\ufeff")),strict=True)
+        if next(reader,None) != header:
+            raise ValueError("sheet header")
+        seen = set()
+        for row in reader:
+            if len(row)!=len(header) or row[0] in seen or expected.get(row[0]) != row[1:4]:
+                raise ValueError("sheet identity")
+            seen.add(row[0])
+            values = {}
+            for field,raw in zip(fields,row[4:],strict=True):
+                if raw.strip():
+                    parsed = parse_label(field+"="+raw.strip())
+                    if set(parsed) != {field}:
+                        raise ValueError("unexpected field")
+                    values.update(parsed)
+            if values:
+                result[int(row[0])] = values
+    return output.getvalue(), result
+
+
+def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False, external=None):
     profile = review["rule"]["id"]
     rules = {k:v for k,v in CATALOG.items() if (expanded or v["key"] not in EXTRA) and v["profile"] in ("common",profile)}
     rings = review["rings"]
@@ -369,6 +421,7 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
     rows = []
     for i,parcel in enumerate(parcels):
         evidence, hold, exclude = {}, {}, {}
+        incoming = (external or {}).get(i,{})
         ring = rings[i]
         block = None
         handle = boundary_handle(parcel)
@@ -387,6 +440,11 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
         if not block:
             evidence.update(angles(ring))
             evidence.update(declared.get(i,{}))
+            for field, value in incoming.items():
+                if field in evidence and evidence[field] != value:
+                    ambiguous.setdefault(i,set()).add(field)
+                else:
+                    evidence[field] = value
             evidence["plot_area"] = parcel.get("area_m2")
             if i in ambiguous:
                 for key in ambiguous[i]:
@@ -484,6 +542,8 @@ def evaluate(analysis, review, doc, scale, roads_complete=False, expanded=False)
                 item["deviation"] = deviation(rule, value)
             if not block and key not in exclude and (i, key) in sources:
                 item["handles"] = sources[i, key]
+            if not block and key not in exclude and key in incoming:
+                item["declaration_source"] = "cad_and_sheet" if key in declared.get(i,{}) else "sheet"
             row.append(item)
         rows.append(row)
     by_rule = {code: summarize([column]) for code, column in zip(rules, zip(*rows))}
