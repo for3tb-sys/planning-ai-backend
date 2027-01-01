@@ -315,7 +315,7 @@ class UnitCatalogTests(unittest.TestCase):
         from unittest.mock import patch
         from plan_review import resolve_rule, HTTPException
         with patch.dict(CATALOG, {}, clear=True), self.assertRaises(HTTPException) as ctx:
-            resolve_rule("RYD-1016", True, 1, "RYD-1016")
+            resolve_rule("RYD-1016", True, 1, "RYD-1016", per_unit=True)
         self.assertEqual(ctx.exception.detail["code"], "unit_profile_unavailable")
 
 
@@ -339,7 +339,7 @@ class UnitProfileTests(unittest.TestCase):
         self.api = test_api.ApiTests()
         self.api.setUp()
         self.addCleanup(self.api.doCleanups)
-        self.api.data.update(profile="RYD-1016", rule_reference="RYD-1016", min_area_m2="130",
+        self.api.data.update(per_unit="true", profile="RYD-1016", rule_reference="RYD-1016", min_area_m2="130",
                              scope_confirmed="true", parcel_confirmed="true", rule_matrix="2")
 
     report = EngineTests.report

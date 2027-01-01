@@ -7,10 +7,12 @@ from fastapi import HTTPException
 RULES = json.loads(Path(__file__).with_name("area_rules.json").read_text(encoding="utf8"))
 
 
-def resolve_rule(code, confirmed, minimum, reference):
-    if not code:
+def resolve_rule(code, confirmed, minimum, reference, *, per_unit=False):
+    if not code and not per_unit:
         return None
-    if code in ("RYD-1016", "RYD-1022"):
+    if per_unit and code not in ("RYD-1016", "RYD-1022"):
+        raise HTTPException(422, {"code": "scope_or_rule_conflict"})
+    if per_unit:
         from parcel_engine import CATALOG
         if code not in CATALOG:
             raise HTTPException(422, {"code": "unit_profile_unavailable"})

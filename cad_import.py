@@ -100,8 +100,9 @@ def import_cad(file: UploadFile = File(...), parcel_layer: str = Form(..., min_l
                      review_v2: bool = Form(False), profile: str = Form("",max_length=32),
                      scope_confirmed: bool = Form(False), parcel_confirmed: bool = Form(False),
                      site_layer: str = Form("",max_length=255), road_layer: str = Form("",max_length=255),
-                     roads_complete: bool = Form(False), rule_matrix: str = Form("1",max_length=8)):
-    rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference)
+                     roads_complete: bool = Form(False), per_unit: bool = Form(False),
+                     rule_matrix: str = Form("1",max_length=8)):
+    rule=resolve_rule(profile,scope_confirmed,min_area_m2,rule_reference,per_unit=per_unit)
     review_v2=review_v2 or bool(rule)
     kind=layer_kind(parcel_layer)
     if not parcel_layer.strip() or not rule_reference.strip():
